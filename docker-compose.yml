@@ -162,6 +162,10 @@ services:
       IOT_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:-ehs_dev_password}@postgres:5432/tian_iot_db
       IOT_PORT: "8002"
       IOT_PLUGIN_DIR: /app/data/iot-plugins
+      MQTT_ENABLED: ${MQTT_ENABLED:-true}
+      MQTT_HOST: ${MQTT_HOST:-mosquitto}
+      MQTT_PORT: ${MQTT_PORT:-1883}
+      MQTT_TOPIC: ${MQTT_TOPIC:-tian/+/telemetry}
       NACOS_ENABLED: ${NACOS_ENABLED:-true}
       NACOS_SERVER_ADDR: ${NACOS_SERVER_ADDR:-http://nacos:8848}
       NACOS_GROUP: ${NACOS_GROUP:-DEFAULT_GROUP}
@@ -169,6 +173,15 @@ services:
       - "${IOT_PORT:-8002}:8002"
     volumes:
       - iot_plugins:/app/data/iot-plugins
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: ehs-mosquitto
+    restart: unless-stopped
+    ports:
+      - "${MQTT_PORT:-1883}:1883"
+    volumes:
+      - ./ops/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
     depends_on:
       postgres:
         condition: service_healthy

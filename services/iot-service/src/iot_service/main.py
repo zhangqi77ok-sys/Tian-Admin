@@ -23,8 +23,70 @@ from iot_service.models import (
     IoTProduct,
     IoTTelemetry,
 )
+from iot_service.mqtt_worker import MQTTTelemetryWorker, publish_mqtt_sync
 from iot_service.nacos_client import IoTNacosClient
 from iot_service.plugin_runtime import build_sample_plugin_zip, validate_and_save_plugin_zip
+
+_mqtt_worker: MQTTTelemetryWorker | None = None
+
+
+def _eval_tsl_alarm(product: IoTProduct | None, metric_key: str, raw_value: Any) -> tuple[bool, str | None]:
+    """Check reported metric against product TSL property min/max & extract unit."""
+    if product is None:
+        return False, None
+    props = (product.tsl_schema or {}).get("properties") or []
+    prop = next((p for p in props if p.get("code") == metric_key), None)
+    if not prop:
+        return False, None
+    unit = prop.get("unit")
+    is_alarm = False
+    if prop.get("data_type") in ("int", "float"):
+        try:
+            num = float(raw_value)
+            if prop.get("max") is not None and prop.get("max") != "" and num > float(prop["max"]):
+                is_alarm = True
+            if prop.get("min") is not None and prop.get("min") != "" and num < float(prop["min"]):
+                is_alarm = True
+        except (TypeError, ValueError):
+            pass
+    return is_alarm, unit
+
+
+async def _handle_mqtt_message(topic: str, payload: dict[str, Any]) -> None:
+    parts = topic.strip("/").split("/")
+    if len(parts) < 3:
+        return
+    device_code = parts[1]
+    async with SessionLocal() as session:
+        dev = (
+            await session.execute(select(IoTDevice).where(IoTDevice.device_code == device_code))
+        ).scalar_one_or_none()
+        if dev is None:
+            return
+        prod = await session.get(IoTProduct, dev.product_id) if dev.product_id else None
+        shadow = dict(dev.shadow_reported or {})
+        any_alarm = False
+        for k, v in payload.items():
+            if k in ("ts", "timestamp", "sn", "device_code"):
+                continue
+            alarm, unit = _eval_tsl_alarm(prod, k, v)
+            any_alarm = any_alarm or alarm
+            shadow[k] = v
+            session.add(
+                IoTTelemetry(
+                    device_id=dev.id,
+                    metric_key=str(k),
+                    metric_value=str(v),
+                    unit=unit,
+                    is_alarm=alarm,
+                    payload_json={"source": "mqtt", "topic": topic, **payload},
+                )
+            )
+        dev.shadow_reported = shadow
+        dev.status = "ALARM" if any_alarm else "ONLINE"
+        dev.last_seen_at = datetime.now(UTC)
+        await session.commit()
+
 
 DATABASE_URL = os.getenv(
     "IOT_DATABASE_URL",
@@ -239,31 +301,81 @@ async def _seed_demo_data() -> None:
 
             prod = IoTProduct(
                 product_code="temp-humidity-v1",
-                name="智能温湿度传感器（标准物模型）",
+                name="智能温湿度传感器（工业标准 TSL）",
                 category="SENSOR",
                 plugin_id=builtin.id,
                 tsl_schema={
                     "properties": [
                         {
                             "code": "temperature",
-                            "name": "温度",
+                            "name": "环境温度",
                             "data_type": "float",
                             "unit": "°C",
                             "access": "r",
+                            "min": -20,
+                            "max": 40,
+                            "step": 0.1,
+                            "required": True,
+                            "description": "超出 -20°C ~ 40°C 自动触发 TSL 告警",
                         },
                         {
                             "code": "humidity",
-                            "name": "湿度",
+                            "name": "相对湿度",
                             "data_type": "float",
                             "unit": "%",
                             "access": "r",
+                            "min": 0,
+                            "max": 85,
+                            "step": 1,
+                            "required": True,
+                            "description": "高于 85% 自动触发高湿告警",
+                        },
+                        {
+                            "code": "work_mode",
+                            "name": "工作模式",
+                            "data_type": "enum",
+                            "access": "rw",
+                            "enum_specs": [
+                                {"value": "0", "label": "节能"},
+                                {"value": "1", "label": "标准"},
+                                {"value": "2", "label": "高频采样"},
+                            ],
                         },
                     ],
                     "events": [
-                        {"code": "high_temp_alarm", "name": "高温告警", "level": "WARN"},
+                        {
+                            "code": "high_temp_alarm",
+                            "name": "高温越限告警",
+                            "level": "WARN",
+                            "description": "温度超过阈值触发",
+                            "output_params": [
+                                {
+                                    "code": "current_temp",
+                                    "name": "当前温度",
+                                    "data_type": "float",
+                                    "unit": "°C",
+                                }
+                            ],
+                        },
                     ],
                     "services": [
-                        {"code": "reboot", "name": "远程重启", "call_type": "async"},
+                        {
+                            "code": "set_interval",
+                            "name": "设置上报周期",
+                            "call_type": "sync",
+                            "description": "动态下发设备采样间隔",
+                            "input_params": [
+                                {"code": "seconds", "name": "周期(秒)", "data_type": "int", "unit": "s"}
+                            ],
+                            "output_params": [{"code": "ok", "name": "是否成功", "data_type": "bool"}],
+                        },
+                        {
+                            "code": "reboot",
+                            "name": "远程重启",
+                            "call_type": "async",
+                            "input_params": [],
+                            "output_params": [],
+                        },
                     ],
                 },
             )
@@ -309,6 +421,7 @@ async def _seed_demo_data() -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    global _mqtt_worker
     async with engine.begin() as conn:
         await conn.run_sync(IoTBase.metadata.create_all)
     await _seed_demo_data()
@@ -320,20 +433,52 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             group=os.getenv("NACOS_GROUP", "DEFAULT_GROUP"),
         )
         nacos.start()
+    if os.getenv("MQTT_ENABLED", "false").lower() == "true":
+        _mqtt_worker = MQTTTelemetryWorker(
+            host=os.getenv("MQTT_HOST", "mosquitto"),
+            port=int(os.getenv("MQTT_PORT", "1883")),
+            topic=os.getenv("MQTT_TOPIC", "tian/+/telemetry"),
+            on_message=_handle_mqtt_message,
+        )
+        _mqtt_worker.start()
     try:
         yield
     finally:
+        if _mqtt_worker is not None:
+            await _mqtt_worker.stop()
+            _mqtt_worker = None
         if nacos is not None:
             await nacos.stop()
         await engine.dispose()
 
 
-app = FastAPI(title="Tian-Admin IoT Microservice", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="Tian-Admin IoT Microservice", version="0.3.0", lifespan=lifespan)
 
 
 @app.get("/healthz")
-async def healthz() -> dict[str, str]:
-    return {"status": "ok", "service": "iot-service", "database": "tian_iot_db"}
+async def healthz() -> dict[str, Any]:
+    return {
+        "status": "ok",
+        "service": "iot-service",
+        "database": "tian_iot_db",
+        "mqtt_connected": bool(_mqtt_worker and _mqtt_worker.connected),
+    }
+
+
+class MqttTestPayload(BaseModel):
+    device_code: str = Field(default="IOT-TEMP-001")
+    payload: dict[str, Any] = Field(default_factory=lambda: {"temperature": 43.2, "humidity": 68})
+
+
+@app.post("/api/v1/iot/mqtt/test-publish")
+async def mqtt_test_publish(body: MqttTestPayload) -> dict[str, Any]:
+    import asyncio
+
+    host = os.getenv("MQTT_HOST", "mosquitto")
+    port = int(os.getenv("MQTT_PORT", "1883"))
+    topic = f"tian/{body.device_code}/telemetry"
+    await asyncio.to_thread(publish_mqtt_sync, host, port, topic, body.payload)
+    return {"published": True, "broker": f"{host}:{port}", "topic": topic, "payload": body.payload}
 
 
 @app.get("/api/v1/iot/summary")
