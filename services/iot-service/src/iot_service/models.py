@@ -1,4 +1,4 @@
-"""SQLAlchemy 2.0 ORM models for iot-service."""
+"""SQLAlchemy 2.0 ORM models for dedicated tian_iot_db database."""
 
 from __future__ import annotations
 
@@ -6,15 +6,7 @@ from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import (
-    Boolean,
-    DateTime,
-    ForeignKey,
-    Index,
-    String,
-    Text,
-    func,
-)
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, String, Text, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.types import JSON
@@ -31,11 +23,77 @@ class IoTBase(DeclarativeBase):
     pass
 
 
+class IoTPlugin(IoTBase):
+    """Uploaded vendor protocol adapter plugin package (.zip with manifest.json + driver.py)."""
+
+    __tablename__ = "iot_plugins"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    plugin_code: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    version: Mapped[str] = mapped_column(String(32), nullable=False, default="1.0.0")
+    protocol: Mapped[str] = mapped_column(String(32), nullable=False, default="CUSTOM")
+    entry_point: Mapped[str] = mapped_column(String(128), nullable=False, default="driver:Driver")
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    manifest_json: Mapped[dict[str, Any]] = mapped_column(PortableJSON, nullable=False, default=dict)
+    config_schema: Mapped[dict[str, Any]] = mapped_column(PortableJSON, nullable=False, default=dict)
+    package_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="ENABLED")
+    error_msg: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class IoTPluginInstance(IoTBase):
+    """Configured runtime instance of a protocol plugin (e.g., per park/gateway)."""
+
+    __tablename__ = "iot_plugin_instances"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    plugin_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("iot_plugins.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    tenant_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    config_json: Mapped[dict[str, Any]] = mapped_column(PortableJSON, nullable=False, default=dict)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="RUNNING")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class IoTProduct(IoTBase):
+    """Product definition carrying the Thing Specification Language (TSL / 物模型)."""
+
+    __tablename__ = "iot_products"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    product_code: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    category: Mapped[str] = mapped_column(String(64), nullable=False, default="SENSOR")
+    plugin_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("iot_plugins.id", ondelete="SET NULL"), nullable=True
+    )
+    tsl_schema: Mapped[dict[str, Any]] = mapped_column(PortableJSON, nullable=False, default=dict)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="ACTIVE")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
 class IoTDevice(IoTBase):
     __tablename__ = "iot_devices"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
     tenant_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    product_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("iot_products.id", ondelete="SET NULL"), nullable=True
+    )
+    plugin_instance_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("iot_plugin_instances.id", ondelete="SET NULL"), nullable=True
+    )
     device_code: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     category: Mapped[str] = mapped_column(String(64), nullable=False, default="SENSOR")
@@ -43,6 +101,8 @@ class IoTDevice(IoTBase):
     location: Mapped[str | None] = mapped_column(String(200), nullable=True)
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="ONLINE")
     is_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    shadow_reported: Mapped[dict[str, Any]] = mapped_column(PortableJSON, nullable=False, default=dict)
+    shadow_desired: Mapped[dict[str, Any]] = mapped_column(PortableJSON, nullable=False, default=dict)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     meta_json: Mapped[dict[str, Any]] = mapped_column(PortableJSON, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(

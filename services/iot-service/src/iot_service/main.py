@@ -1,4 +1,4 @@
-"""Standalone FastAPI app for Tian-Admin IoT Service (devices, telemetry & alarms)."""
+"""Standalone FastAPI app for Tian-Admin IoT Microservice (dedicated tian_iot_db)."""
 
 from __future__ import annotations
 
@@ -6,19 +6,29 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from email import policy as email_policy
+from email.parser import BytesParser
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, Query, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from iot_service.models import IoTBase, IoTDevice, IoTTelemetry
+from iot_service.models import (
+    IoTBase,
+    IoTDevice,
+    IoTPlugin,
+    IoTPluginInstance,
+    IoTProduct,
+    IoTTelemetry,
+)
 from iot_service.nacos_client import IoTNacosClient
+from iot_service.plugin_runtime import build_sample_plugin_zip, validate_and_save_plugin_zip
 
 DATABASE_URL = os.getenv(
     "IOT_DATABASE_URL",
-    "postgresql+asyncpg://ehs:ehs_dev_password@postgres:5432/ehs_iam_catalog_db",
+    "postgresql+asyncpg://ehs:ehs_dev_password@postgres:5432/tian_iot_db",
 )
 
 engine = create_async_engine(DATABASE_URL, pool_pre_ping=True)
@@ -30,8 +40,85 @@ async def get_session() -> AsyncIterator[AsyncSession]:
         yield session
 
 
+def _parse_multipart_file(content_type_header: str, body: bytes) -> tuple[str, bytes] | None:
+    raw = f"Content-Type: {content_type_header}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1") + body
+    msg = BytesParser(policy=email_policy.default).parsebytes(raw)
+    if msg.is_multipart():
+        for part in msg.iter_parts():
+            name = part.get_param("name", header="content-disposition")
+            filename = part.get_filename()
+            if name == "file" and filename is not None:
+                return filename, part.get_payload(decode=True) or b""
+    return None
+
+
+class PluginOut(BaseModel):
+    id: str
+    plugin_code: str
+    name: str
+    version: str
+    protocol: str
+    entry_point: str
+    description: str | None
+    config_schema: dict[str, Any]
+    sha256: str | None
+    status: str
+    error_msg: str | None
+    created_at: datetime
+
+
+class PluginInstanceCreate(BaseModel):
+    plugin_id: str
+    tenant_id: str | None = None
+    name: str = Field(min_length=1, max_length=128)
+    config_json: dict[str, Any] = Field(default_factory=dict)
+
+
+class PluginInstanceOut(BaseModel):
+    id: str
+    plugin_id: str
+    plugin_name: str | None = None
+    tenant_id: str | None
+    name: str
+    config_json: dict[str, Any]
+    status: str
+    created_at: datetime
+
+
+class ProductCreate(BaseModel):
+    product_code: str = Field(min_length=2, max_length=64)
+    name: str = Field(min_length=1, max_length=128)
+    category: str = Field(default="SENSOR", max_length=64)
+    plugin_id: str | None = None
+    tsl_schema: dict[str, Any] = Field(
+        default_factory=lambda: {"properties": [], "events": [], "services": []}
+    )
+
+
+class ProductUpdate(BaseModel):
+    name: str | None = None
+    category: str | None = None
+    plugin_id: str | None = None
+    tsl_schema: dict[str, Any] | None = None
+    status: str | None = None
+
+
+class ProductOut(BaseModel):
+    id: str
+    product_code: str
+    name: str
+    category: str
+    plugin_id: str | None
+    plugin_name: str | None = None
+    tsl_schema: dict[str, Any]
+    status: str
+    created_at: datetime
+
+
 class DeviceCreate(BaseModel):
     tenant_id: str | None = None
+    product_id: str | None = None
+    plugin_instance_id: str | None = None
     device_code: str = Field(min_length=2, max_length=64)
     name: str = Field(min_length=1, max_length=128)
     category: str = Field(default="SENSOR", max_length=64)
@@ -47,11 +134,14 @@ class DeviceUpdate(BaseModel):
     location: str | None = None
     status: str | None = None
     is_enabled: bool | None = None
+    product_id: str | None = None
 
 
 class DeviceOut(BaseModel):
     id: str
     tenant_id: str | None
+    product_id: str | None
+    plugin_instance_id: str | None
     device_code: str
     name: str
     category: str
@@ -59,6 +149,7 @@ class DeviceOut(BaseModel):
     location: str | None
     status: str
     is_enabled: bool
+    shadow_reported: dict[str, Any]
     last_seen_at: datetime | None
     meta_json: dict[str, Any]
     created_at: datetime
@@ -85,10 +176,29 @@ class TelemetryOut(BaseModel):
     recorded_at: datetime
 
 
+def _plugin_out(p: IoTPlugin) -> PluginOut:
+    return PluginOut(
+        id=p.id,
+        plugin_code=p.plugin_code,
+        name=p.name,
+        version=p.version,
+        protocol=p.protocol,
+        entry_point=p.entry_point,
+        description=p.description,
+        config_schema=p.config_schema or {},
+        sha256=p.sha256,
+        status=p.status,
+        error_msg=p.error_msg,
+        created_at=p.created_at,
+    )
+
+
 def _dev_out(d: IoTDevice) -> DeviceOut:
     return DeviceOut(
         id=d.id,
         tenant_id=d.tenant_id,
+        product_id=d.product_id,
+        plugin_instance_id=d.plugin_instance_id,
         device_code=d.device_code,
         name=d.name,
         category=d.category,
@@ -96,64 +206,112 @@ def _dev_out(d: IoTDevice) -> DeviceOut:
         location=d.location,
         status=d.status,
         is_enabled=d.is_enabled,
+        shadow_reported=d.shadow_reported or {},
         last_seen_at=d.last_seen_at,
         meta_json=d.meta_json or {},
         created_at=d.created_at,
     )
 
 
-async def _seed_demo_devices() -> None:
+async def _seed_demo_data() -> None:
     async with SessionLocal() as session:
-        cnt = int((await session.execute(select(func.count(IoTDevice.id)))).scalar_one())
-        if cnt > 0:
-            return
-        now = datetime.now(UTC)
-        d1 = IoTDevice(
-            device_code="IOT-TEMP-001",
-            name="1号机房温湿度传感器",
-            category="SENSOR",
-            protocol="MQTT",
-            location="A栋 2F 核心机房",
-            status="ONLINE",
-            last_seen_at=now,
-        )
-        d2 = IoTDevice(
-            device_code="IOT-PWR-002",
-            name="总配电智能电表",
-            category="METER",
-            protocol="MODBUS_TCP",
-            location="地下室 配电间",
-            status="ONLINE",
-            last_seen_at=now,
-        )
-        session.add_all([d1, d2])
-        await session.flush()
-        session.add_all(
-            [
-                IoTTelemetry(
-                    device_id=d1.id,
-                    metric_key="temperature",
-                    metric_value="23.4",
-                    unit="°C",
-                    is_alarm=False,
-                ),
-                IoTTelemetry(
-                    device_id=d2.id,
-                    metric_key="power_kw",
-                    metric_value="148.6",
-                    unit="kW",
-                    is_alarm=False,
-                ),
-            ]
-        )
-        await session.commit()
+        p_cnt = int((await session.execute(select(func.count(IoTPlugin.id)))).scalar_one())
+        if p_cnt == 0:
+            builtin = IoTPlugin(
+                plugin_code="builtin-mqtt-json",
+                name="内置标准 MQTT JSON 驱动",
+                version="1.0.0",
+                protocol="MQTT",
+                entry_point="driver:MqttJsonDriver",
+                description="平台内置通用 JSON 报文解析插件，开箱即用。",
+                manifest_json={"plugin_code": "builtin-mqtt-json", "version": "1.0.0"},
+                config_schema={
+                    "type": "object",
+                    "properties": {
+                        "broker": {"type": "string", "title": "Broker 地址", "default": "mqtt://emqx:1883"},
+                        "topic": {"type": "string", "title": "订阅主题", "default": "/tian/+/telemetry"},
+                    },
+                },
+                status="ENABLED",
+            )
+            session.add(builtin)
+            await session.flush()
+
+            prod = IoTProduct(
+                product_code="temp-humidity-v1",
+                name="智能温湿度传感器（标准物模型）",
+                category="SENSOR",
+                plugin_id=builtin.id,
+                tsl_schema={
+                    "properties": [
+                        {
+                            "code": "temperature",
+                            "name": "温度",
+                            "data_type": "float",
+                            "unit": "°C",
+                            "access": "r",
+                        },
+                        {
+                            "code": "humidity",
+                            "name": "湿度",
+                            "data_type": "float",
+                            "unit": "%",
+                            "access": "r",
+                        },
+                    ],
+                    "events": [
+                        {"code": "high_temp_alarm", "name": "高温告警", "level": "WARN"},
+                    ],
+                    "services": [
+                        {"code": "reboot", "name": "远程重启", "call_type": "async"},
+                    ],
+                },
+            )
+            session.add(prod)
+            await session.flush()
+
+            d_cnt = int((await session.execute(select(func.count(IoTDevice.id)))).scalar_one())
+            if d_cnt == 0:
+                now = datetime.now(UTC)
+                d1 = IoTDevice(
+                    product_id=prod.id,
+                    device_code="IOT-TEMP-001",
+                    name="1号机房温湿度传感器",
+                    category="SENSOR",
+                    protocol="MQTT",
+                    location="A栋 2F 核心机房",
+                    status="ONLINE",
+                    shadow_reported={"temperature": "23.4", "humidity": "52"},
+                    last_seen_at=now,
+                )
+                d2 = IoTDevice(
+                    device_code="IOT-PWR-002",
+                    name="总配电智能电表",
+                    category="METER",
+                    protocol="MODBUS_TCP",
+                    location="地下室 配电间",
+                    status="ONLINE",
+                    shadow_reported={"power_kw": "148.6"},
+                    last_seen_at=now,
+                )
+                session.add_all([d1, d2])
+                await session.flush()
+                session.add_all(
+                    [
+                        IoTTelemetry(
+                            device_id=d1.id, metric_key="temperature", metric_value="23.4", unit="°C"
+                        ),
+                        IoTTelemetry(device_id=d2.id, metric_key="power_kw", metric_value="148.6", unit="kW"),
+                    ]
+                )
+            await session.commit()
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     async with engine.begin() as conn:
         await conn.run_sync(IoTBase.metadata.create_all)
-    await _seed_demo_devices()
+    await _seed_demo_data()
     nacos = None
     if os.getenv("NACOS_ENABLED", "false").lower() == "true":
         nacos = IoTNacosClient(
@@ -170,12 +328,12 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         await engine.dispose()
 
 
-app = FastAPI(title="Tian-Admin IoT Microservice", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Tian-Admin IoT Microservice", version="0.2.0", lifespan=lifespan)
 
 
 @app.get("/healthz")
 async def healthz() -> dict[str, str]:
-    return {"status": "ok", "service": "iot-service"}
+    return {"status": "ok", "service": "iot-service", "database": "tian_iot_db"}
 
 
 @app.get("/api/v1/iot/summary")
@@ -183,28 +341,267 @@ async def get_summary(session: AsyncSession = Depends(get_session)) -> dict[str,
     total = int((await session.execute(select(func.count(IoTDevice.id)))).scalar_one())
     online = int(
         (
-            await session.execute(
-                select(func.count(IoTDevice.id)).where(IoTDevice.status == "ONLINE")
-            )
+            await session.execute(select(func.count(IoTDevice.id)).where(IoTDevice.status == "ONLINE"))
         ).scalar_one()
     )
     alarms = int(
         (
-            await session.execute(
-                select(func.count(IoTTelemetry.id)).where(IoTTelemetry.is_alarm.is_(True))
-            )
+            await session.execute(select(func.count(IoTTelemetry.id)).where(IoTTelemetry.is_alarm.is_(True)))
         ).scalar_one()
     )
-    telemetry_cnt = int((await session.execute(select(func.count(IoTTelemetry.id)))).scalar_one())
+    tele = int((await session.execute(select(func.count(IoTTelemetry.id)))).scalar_one())
+    plugins = int((await session.execute(select(func.count(IoTPlugin.id)))).scalar_one())
+    products = int((await session.execute(select(func.count(IoTProduct.id)))).scalar_one())
     return {
         "total_devices": total,
         "online_devices": online,
         "offline_devices": max(0, total - online),
         "alarm_count": alarms,
-        "telemetry_count": telemetry_cnt,
+        "telemetry_count": tele,
+        "plugin_count": plugins,
+        "product_count": products,
     }
 
 
+# ---------- Protocol Plugins ----------
+@app.get("/api/v1/iot/plugins/sample-package")
+async def download_sample_plugin() -> Response:
+    data = build_sample_plugin_zip()
+    return Response(
+        content=data,
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="demo-modbus-sim-1.0.0.zip"'},
+    )
+
+
+@app.get("/api/v1/iot/plugins", response_model=list[PluginOut])
+async def list_plugins(session: AsyncSession = Depends(get_session)) -> list[PluginOut]:
+    rows = list(
+        (await session.execute(select(IoTPlugin).order_by(desc(IoTPlugin.created_at)))).scalars().all()
+    )
+    return [_plugin_out(p) for p in rows]
+
+
+@app.post("/api/v1/iot/plugins/upload", response_model=PluginOut, status_code=status.HTTP_201_CREATED)
+async def upload_plugin(
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> PluginOut:
+    ct = request.headers.get("content-type", "")
+    if "multipart/form-data" not in ct.lower():
+        raise HTTPException(status_code=400, detail="请使用 multipart/form-data 上传 .zip 插件包")
+    part = _parse_multipart_file(ct, await request.body())
+    if part is None:
+        raise HTTPException(status_code=400, detail="未检测到 file 字段")
+    _, zip_bytes = part
+    try:
+        meta = validate_and_save_plugin_zip(zip_bytes)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    existing = (
+        await session.execute(select(IoTPlugin).where(IoTPlugin.plugin_code == meta["plugin_code"]))
+    ).scalar_one_or_none()
+    if existing is not None:
+        existing.name = meta["name"]
+        existing.version = meta["version"]
+        existing.protocol = meta["protocol"]
+        existing.entry_point = meta["entry_point"]
+        existing.description = meta["description"]
+        existing.manifest_json = meta["manifest_json"]
+        existing.config_schema = meta["config_schema"]
+        existing.package_path = meta["package_path"]
+        existing.sha256 = meta["sha256"]
+        existing.status = "ENABLED"
+        existing.error_msg = None
+        plugin = existing
+    else:
+        plugin = IoTPlugin(**meta, status="ENABLED")
+        session.add(plugin)
+    await session.commit()
+    await session.refresh(plugin)
+    return _plugin_out(plugin)
+
+
+@app.post("/api/v1/iot/plugins/{plugin_id}/toggle", response_model=PluginOut)
+async def toggle_plugin(
+    plugin_id: str,
+    session: AsyncSession = Depends(get_session),
+) -> PluginOut:
+    p = await session.get(IoTPlugin, plugin_id)
+    if p is None:
+        raise HTTPException(status_code=404, detail="插件不存在")
+    p.status = "DISABLED" if p.status == "ENABLED" else "ENABLED"
+    await session.commit()
+    await session.refresh(p)
+    return _plugin_out(p)
+
+
+@app.delete("/api/v1/iot/plugins/{plugin_id}")
+async def delete_plugin(
+    plugin_id: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    p = await session.get(IoTPlugin, plugin_id)
+    if p is None:
+        raise HTTPException(status_code=404, detail="插件不存在")
+    await session.delete(p)
+    await session.commit()
+    return {"deleted": True, "id": plugin_id}
+
+
+# ---------- Plugin Instances ----------
+@app.get("/api/v1/iot/plugin-instances", response_model=list[PluginInstanceOut])
+async def list_plugin_instances(session: AsyncSession = Depends(get_session)) -> list[PluginInstanceOut]:
+    rows = list(
+        (await session.execute(select(IoTPluginInstance).order_by(desc(IoTPluginInstance.created_at))))
+        .scalars()
+        .all()
+    )
+    pmap = {p.id: p.name for p in (await session.execute(select(IoTPlugin))).scalars().all()}
+    return [
+        PluginInstanceOut(
+            id=i.id,
+            plugin_id=i.plugin_id,
+            plugin_name=pmap.get(i.plugin_id),
+            tenant_id=i.tenant_id,
+            name=i.name,
+            config_json=i.config_json or {},
+            status=i.status,
+            created_at=i.created_at,
+        )
+        for i in rows
+    ]
+
+
+@app.post(
+    "/api/v1/iot/plugin-instances", response_model=PluginInstanceOut, status_code=status.HTTP_201_CREATED
+)
+async def create_plugin_instance(
+    payload: PluginInstanceCreate,
+    session: AsyncSession = Depends(get_session),
+) -> PluginInstanceOut:
+    plugin = await session.get(IoTPlugin, payload.plugin_id)
+    if plugin is None:
+        raise HTTPException(status_code=404, detail="关联插件不存在")
+    inst = IoTPluginInstance(
+        plugin_id=plugin.id,
+        tenant_id=payload.tenant_id,
+        name=payload.name.strip(),
+        config_json=payload.config_json,
+        status="RUNNING",
+    )
+    session.add(inst)
+    await session.commit()
+    await session.refresh(inst)
+    return PluginInstanceOut(
+        id=inst.id,
+        plugin_id=inst.plugin_id,
+        plugin_name=plugin.name,
+        tenant_id=inst.tenant_id,
+        name=inst.name,
+        config_json=inst.config_json or {},
+        status=inst.status,
+        created_at=inst.created_at,
+    )
+
+
+# ---------- Products & TSL (物模型) ----------
+@app.get("/api/v1/iot/products", response_model=list[ProductOut])
+async def list_products(session: AsyncSession = Depends(get_session)) -> list[ProductOut]:
+    rows = list(
+        (await session.execute(select(IoTProduct).order_by(desc(IoTProduct.created_at)))).scalars().all()
+    )
+    pmap = {p.id: p.name for p in (await session.execute(select(IoTPlugin))).scalars().all()}
+    return [
+        ProductOut(
+            id=r.id,
+            product_code=r.product_code,
+            name=r.name,
+            category=r.category,
+            plugin_id=r.plugin_id,
+            plugin_name=pmap.get(r.plugin_id) if r.plugin_id else None,
+            tsl_schema=r.tsl_schema or {"properties": [], "events": [], "services": []},
+            status=r.status,
+            created_at=r.created_at,
+        )
+        for r in rows
+    ]
+
+
+@app.post("/api/v1/iot/products", response_model=ProductOut, status_code=status.HTTP_201_CREATED)
+async def create_product(
+    payload: ProductCreate,
+    session: AsyncSession = Depends(get_session),
+) -> ProductOut:
+    dup = (
+        await session.execute(select(IoTProduct).where(IoTProduct.product_code == payload.product_code))
+    ).scalar_one_or_none()
+    if dup is not None:
+        raise HTTPException(status_code=409, detail=f"产品编码「{payload.product_code}」已存在")
+    prod = IoTProduct(
+        product_code=payload.product_code.strip(),
+        name=payload.name.strip(),
+        category=payload.category.upper(),
+        plugin_id=payload.plugin_id or None,
+        tsl_schema=payload.tsl_schema,
+    )
+    session.add(prod)
+    await session.commit()
+    await session.refresh(prod)
+    return ProductOut(
+        id=prod.id,
+        product_code=prod.product_code,
+        name=prod.name,
+        category=prod.category,
+        plugin_id=prod.plugin_id,
+        tsl_schema=prod.tsl_schema or {},
+        status=prod.status,
+        created_at=prod.created_at,
+    )
+
+
+@app.put("/api/v1/iot/products/{product_id}", response_model=ProductOut)
+async def update_product(
+    product_id: str,
+    payload: ProductUpdate,
+    session: AsyncSession = Depends(get_session),
+) -> ProductOut:
+    prod = await session.get(IoTProduct, product_id)
+    if prod is None:
+        raise HTTPException(status_code=404, detail="产品不存在")
+    for field in ("name", "category", "plugin_id", "tsl_schema", "status"):
+        val = getattr(payload, field)
+        if val is not None:
+            setattr(prod, field, val)
+    await session.commit()
+    await session.refresh(prod)
+    return ProductOut(
+        id=prod.id,
+        product_code=prod.product_code,
+        name=prod.name,
+        category=prod.category,
+        plugin_id=prod.plugin_id,
+        tsl_schema=prod.tsl_schema or {},
+        status=prod.status,
+        created_at=prod.created_at,
+    )
+
+
+@app.delete("/api/v1/iot/products/{product_id}")
+async def delete_product(
+    product_id: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    prod = await session.get(IoTProduct, product_id)
+    if prod is None:
+        raise HTTPException(status_code=404, detail="产品不存在")
+    await session.delete(prod)
+    await session.commit()
+    return {"deleted": True, "id": product_id}
+
+
+# ---------- Devices & Telemetry ----------
 @app.get("/api/v1/iot/devices", response_model=list[DeviceOut])
 async def list_devices(
     keyword: str | None = Query(default=None),
@@ -220,11 +617,7 @@ async def list_devices(
     rows = list((await session.execute(stmt)).scalars().all())
     if keyword:
         kw = keyword.strip().lower()
-        rows = [
-            d
-            for d in rows
-            if kw in f"{d.device_code} {d.name} {d.location or ''}".lower()
-        ]
+        rows = [d for d in rows if kw in f"{d.device_code} {d.name} {d.location or ''}".lower()]
     return [_dev_out(d) for d in rows]
 
 
@@ -240,6 +633,8 @@ async def create_device(
         raise HTTPException(status_code=409, detail=f"设备编码「{payload.device_code}」已存在")
     dev = IoTDevice(
         tenant_id=payload.tenant_id,
+        product_id=payload.product_id or None,
+        plugin_instance_id=payload.plugin_instance_id or None,
         device_code=payload.device_code.strip(),
         name=payload.name.strip(),
         category=payload.category.upper(),
@@ -264,7 +659,7 @@ async def update_device(
     dev = await session.get(IoTDevice, device_id)
     if dev is None:
         raise HTTPException(status_code=404, detail="设备不存在")
-    for field in ("name", "category", "protocol", "location", "status", "is_enabled"):
+    for field in ("name", "category", "protocol", "location", "status", "is_enabled", "product_id"):
         val = getattr(payload, field)
         if val is not None:
             setattr(dev, field, val)
@@ -301,6 +696,9 @@ async def report_telemetry(
         raise HTTPException(status_code=404, detail="设备不存在")
     dev.status = "ALARM" if payload.is_alarm else "ONLINE"
     dev.last_seen_at = datetime.now(UTC)
+    shadow = dict(dev.shadow_reported or {})
+    shadow[payload.metric_key.strip()] = payload.metric_value.strip()
+    dev.shadow_reported = shadow
     rec = IoTTelemetry(
         device_id=dev.id,
         metric_key=payload.metric_key.strip(),
@@ -339,10 +737,7 @@ async def list_telemetry(
     if alarm_only:
         stmt = stmt.where(IoTTelemetry.is_alarm.is_(True))
     rows = list((await session.execute(stmt)).scalars().all())
-    devs = {
-        d.id: (d.device_code, d.name)
-        for d in (await session.execute(select(IoTDevice))).scalars().all()
-    }
+    devs = {d.id: (d.device_code, d.name) for d in (await session.execute(select(IoTDevice))).scalars().all()}
     return [
         TelemetryOut(
             id=r.id,

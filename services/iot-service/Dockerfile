@@ -13,7 +13,9 @@ COPY libs/tian-auth-sdk /app/libs/tian-auth-sdk
 
 RUN uv pip install --system --no-cache /app/libs/tian-auth-sdk /app/services/iot-service
 
-RUN useradd --create-home --shell /bin/bash --uid 10002 tian
+RUN useradd --create-home --shell /bin/bash --uid 10002 tian \
+    && mkdir -p /app/data/iot-plugins \
+    && chown -R tian:tian /app/data
 USER tian
 
 EXPOSE 8002

@@ -6,3 +6,8 @@ CREATE DATABASE ehs_iam_catalog_db;
 \connect ehs_iam_catalog_db;
 CREATE EXTENSION IF NOT EXISTS ltree;
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+-- Dedicated IoT platform database (devices, plugins, TSL products, telemetry)
+CREATE DATABASE tian_iot_db;
+\connect tian_iot_db;
+CREATE EXTENSION IF NOT EXISTS pgcrypto;

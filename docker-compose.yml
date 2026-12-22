@@ -159,13 +159,16 @@ services:
     container_name: ehs-iot-service
     restart: unless-stopped
     environment:
-      IOT_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:-ehs_dev_password}@postgres:5432/ehs_iam_catalog_db
+      IOT_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:-ehs_dev_password}@postgres:5432/tian_iot_db
       IOT_PORT: "8002"
+      IOT_PLUGIN_DIR: /app/data/iot-plugins
       NACOS_ENABLED: ${NACOS_ENABLED:-true}
       NACOS_SERVER_ADDR: ${NACOS_SERVER_ADDR:-http://nacos:8848}
       NACOS_GROUP: ${NACOS_GROUP:-DEFAULT_GROUP}
     ports:
       - "${IOT_PORT:-8002}:8002"
+    volumes:
+      - iot_plugins:/app/data/iot-plugins
     depends_on:
       postgres:
         condition: service_healthy
@@ -210,3 +213,4 @@ volumes:
   ehs_uploads:
   rustfs_data:
   nacos_data:
+  iot_plugins:
