@@ -13,7 +13,7 @@ import {
   Wifi,
 } from 'lucide-react';
 import { ModalDialog } from '../components/ModalDialog';
-import { TslParamListEditor } from '../components/iot/TslParamEditor';
+import { TslWorkbench } from '../components/iot/TslParamEditor';
 import { Button } from '../components/ui/Button';
 import { ProTable, type ProColumn } from '../components/ui/ProTable';
 import { SearchCard } from '../components/ui/SearchCard';
@@ -713,140 +713,41 @@ export const IotManagePage: React.FC = () => {
         </form>
       </ModalDialog>
 
-      <ModalDialog open={prodOpen} onClose={() => setProdOpen(false)} title={editingProdId ? '编辑产品与物模型（TSL）' : '新建产品与物模型（TSL）'} maxWidthClass="max-w-4xl">
+      <ModalDialog open={prodOpen} onClose={() => setProdOpen(false)} title={editingProdId ? '编辑产品与物模型（TSL）' : '新建产品与物模型（TSL）'} maxWidthClass="w-[min(94vw,1120px)] max-w-none">
         <form
           onSubmit={handleCreateProduct}
           onChange={() => {
             if (tslFormError) setTslFormError('');
           }}
-          className="space-y-3 text-xs"
         >
-          <div className="grid grid-cols-3 gap-2">
-            <div><label className="tian-required mb-1 block font-medium">产品编码</label><input required disabled={Boolean(editingProdId)} className="ant-input h-9 w-full px-2 font-mono" value={prodCode} onChange={(e) => setProdCode(e.target.value)} placeholder="gas-sensor-v1" /></div>
-            <div><label className="tian-required mb-1 block font-medium">产品名称</label><input required className="ant-input h-9 w-full px-2" value={prodName} onChange={(e) => setProdName(e.target.value)} placeholder="可燃气体探测器" /></div>
-            <div>
-              <label className="mb-1 block font-medium">驱动插件</label>
-              <select className="ant-input h-9 w-full px-2" value={prodPluginId} onChange={(e) => setProdPluginId(e.target.value)}>
-                <option value="">不绑定</option>
-                {plugins.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-              </select>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#eef0f4] bg-[#fafbfc] px-3 py-2">
-            <span className="text-[11px] text-black/50">支持 enum_specs、struct 子字段、事件/服务参数及 TSL JSON 导入导出</span>
-            <div className="flex items-center gap-2">
-              <input
-                ref={tslFileRef}
-                type="file"
-                accept=".json,application/json"
-                className="hidden"
-                onChange={(e) => void handleImportTsl(e.target.files?.[0])}
-              />
-              <Button variant="default" size="sm" icon={<Upload className="h-3.5 w-3.5" />} onClick={() => tslFileRef.current?.click()}>
-                导入 JSON
-              </Button>
-              <Button variant="default" size="sm" icon={<Download className="h-3.5 w-3.5" />} onClick={handleExportCurrentTsl}>
-                导出 JSON
-              </Button>
-            </div>
-          </div>
-
-          {tslFormError && (
-            <div role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
-              {tslFormError}
-            </div>
-          )}
-
-          <div className="space-y-2 rounded-lg border border-[#eef0f4] p-2.5">
-            <TslParamListEditor
-              title="属性列表（Properties）"
-              items={tslProps}
-              onChange={setTslProps}
-              addLabel="添加属性"
-              showAccess
-            />
-          </div>
-          <div className="space-y-2 rounded-lg border border-[#eef0f4] p-2.5">
-            <div className="flex items-center justify-between font-medium">
-              <span>事件定义（Events）</span>
-              <Button variant="link" size="xs" icon={<Plus className="h-3 w-3" />} onClick={() => setTslEvents((prev) => [...prev, { code: '', name: '', level: 'WARN', output_params: [] }])}>
-                添加事件
-              </Button>
-            </div>
-            {tslEvents.length === 0 && <div className="py-1 text-[11px] text-black/35">暂无定义</div>}
-            {tslEvents.map((ev, idx) => (
-              <div key={idx} className="space-y-2 rounded-md border border-[#dfe4ec] bg-[#fafbfc] p-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <input className="ant-input h-8 w-36 px-2 font-mono" placeholder="事件编码" value={ev.code} onChange={(e) => setTslEvents((p) => p.map((x, i) => (i === idx ? { ...x, code: e.target.value } : x)))} />
-                  <input className="ant-input h-8 w-40 px-2" placeholder="事件名称" value={ev.name} onChange={(e) => setTslEvents((p) => p.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x)))} />
-                  <select className="ant-input h-8 w-28 px-1.5" value={ev.level} onChange={(e) => setTslEvents((p) => p.map((x, i) => (i === idx ? { ...x, level: e.target.value } : x)))}>
-                    <option value="INFO">INFO</option><option value="WARN">WARN</option><option value="ERROR">ERROR</option>
-                  </select>
-                  <input className="ant-input h-8 min-w-40 flex-1 px-2" placeholder="事件描述（可选）" value={ev.description ?? ''} onChange={(e) => setTslEvents((p) => p.map((x, i) => (i === idx ? { ...x, description: e.target.value } : x)))} />
-                  <Button variant="link-danger" size="xs" onClick={() => setTslEvents((p) => p.filter((_, i) => i !== idx))}>删</Button>
-                </div>
-                <div className="rounded-md bg-white p-2">
-                  <TslParamListEditor
-                    title="输出参数（output_params）"
-                    items={ev.output_params ?? []}
-                    onChange={(output_params) => setTslEvents((p) => p.map((x, i) => (
-                      i === idx ? { ...x, output_params } : x
-                    )))}
-                    addLabel="添加输出参数"
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
-          <div className="space-y-2 rounded-lg border border-[#eef0f4] p-2.5">
-            <div className="flex items-center justify-between font-medium">
-              <span>服务指令（Services）</span>
-              <Button variant="link" size="xs" icon={<Plus className="h-3 w-3" />} onClick={() => setTslServices((prev) => [...prev, { code: '', name: '', call_type: 'async', input_params: [], output_params: [] }])}>
-                添加服务
-              </Button>
-            </div>
-            {tslServices.length === 0 && <div className="py-1 text-[11px] text-black/35">暂无定义</div>}
-            {tslServices.map((sv, idx) => (
-              <div key={idx} className="space-y-2 rounded-md border border-[#dfe4ec] bg-[#fafbfc] p-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <input className="ant-input h-8 w-36 px-2 font-mono" placeholder="服务编码" value={sv.code} onChange={(e) => setTslServices((p) => p.map((x, i) => (i === idx ? { ...x, code: e.target.value } : x)))} />
-                  <input className="ant-input h-8 w-40 px-2" placeholder="服务名称" value={sv.name} onChange={(e) => setTslServices((p) => p.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x)))} />
-                  <select className="ant-input h-8 w-32 px-1.5" value={sv.call_type} onChange={(e) => setTslServices((p) => p.map((x, i) => (i === idx ? { ...x, call_type: e.target.value } : x)))}>
-                    <option value="sync">同步 (sync)</option><option value="async">异步 (async)</option>
-                  </select>
-                  <input className="ant-input h-8 min-w-40 flex-1 px-2" placeholder="服务描述（可选）" value={sv.description ?? ''} onChange={(e) => setTslServices((p) => p.map((x, i) => (i === idx ? { ...x, description: e.target.value } : x)))} />
-                  <Button variant="link-danger" size="xs" onClick={() => setTslServices((p) => p.filter((_, i) => i !== idx))}>删</Button>
-                </div>
-                <div className="grid gap-2 lg:grid-cols-2">
-                  <div className="rounded-md bg-white p-2">
-                    <TslParamListEditor
-                      title="输入参数（input_params）"
-                      items={sv.input_params ?? []}
-                      onChange={(input_params) => setTslServices((p) => p.map((x, i) => (
-                        i === idx ? { ...x, input_params } : x
-                      )))}
-                      addLabel="添加输入参数"
-                    />
-                  </div>
-                  <div className="rounded-md bg-white p-2">
-                    <TslParamListEditor
-                      title="输出参数（output_params）"
-                      items={sv.output_params ?? []}
-                      onChange={(output_params) => setTslServices((p) => p.map((x, i) => (
-                        i === idx ? { ...x, output_params } : x
-                      )))}
-                      addLabel="添加输出参数"
-                    />
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-          <div className="flex justify-end gap-2 border-t border-[#f0f0f0] pt-3">
-            <Button variant="default" size="md" onClick={() => setProdOpen(false)}>取消</Button>
-            <Button type="submit" variant="primary" size="md" loading={saving}>保存</Button>
-          </div>
+          <input
+            ref={tslFileRef}
+            type="file"
+            accept=".json,application/json"
+            className="hidden"
+            onChange={(e) => void handleImportTsl(e.target.files?.[0])}
+          />
+          <TslWorkbench
+            editing={Boolean(editingProdId)}
+            product={{ code: prodCode, name: prodName, pluginId: prodPluginId }}
+            plugins={plugins}
+            properties={tslProps}
+            events={tslEvents}
+            services={tslServices}
+            error={tslFormError}
+            saving={saving}
+            onProductChange={(patch) => {
+              if (patch.code !== undefined) setProdCode(patch.code);
+              if (patch.name !== undefined) setProdName(patch.name);
+              if (patch.pluginId !== undefined) setProdPluginId(patch.pluginId);
+            }}
+            onPropertiesChange={setTslProps}
+            onEventsChange={setTslEvents}
+            onServicesChange={setTslServices}
+            onImport={() => tslFileRef.current?.click()}
+            onExport={handleExportCurrentTsl}
+            onCancel={() => setProdOpen(false)}
+          />
         </form>
       </ModalDialog>
 

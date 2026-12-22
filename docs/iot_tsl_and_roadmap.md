@@ -125,6 +125,7 @@ vendor-xxx-1.0.0.zip
 ## 4. 下一步待办任务（可直接交给其他 AI 执行）
 
 1. **完善 TSL 编辑器（P0，已完成 2026-12-22）**
+   - 编辑器采用主从工作台布局：左侧切换属性 / 事件 / 服务，右侧编辑当前条目；
    - 已支持 `enum_specs` 枚举键值列表与 `struct` 递归子字段可视化编辑；
    - 已支持 `Events.output_params` 与 `Services.input_params / output_params` 可视化编辑；
    - 已支持 TSL JSON 文件导入 / 导出，导入时校验必填结构并回填；
