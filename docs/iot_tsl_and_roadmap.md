@@ -73,13 +73,49 @@ vendor-xxx-1.0.0.zip
       "step": 0.1,
       "required": true,
       "description": "超出范围自动告警"
+    },
+    {
+      "code": "work_mode",
+      "name": "工作模式",
+      "data_type": "enum",
+      "access": "rw",
+      "enum_specs": [
+        { "value": "0", "name": "自动" },
+        { "value": "1", "name": "手动" }
+      ]
+    },
+    {
+      "code": "position",
+      "name": "安装位置",
+      "data_type": "struct",
+      "fields": [
+        { "code": "longitude", "name": "经度", "data_type": "float", "unit": "°" },
+        { "code": "latitude", "name": "纬度", "data_type": "float", "unit": "°" }
+      ]
     }
   ],
   "events": [
-    { "code": "high_temp_alarm", "name": "高温告警", "level": "WARN", "output_params": [] }
+    {
+      "code": "high_temp_alarm",
+      "name": "高温告警",
+      "level": "WARN",
+      "output_params": [
+        { "code": "temperature", "name": "当前温度", "data_type": "float", "unit": "°C" }
+      ]
+    }
   ],
   "services": [
-    { "code": "set_interval", "name": "设置周期", "call_type": "sync", "input_params": [], "output_params": [] }
+    {
+      "code": "set_interval",
+      "name": "设置周期",
+      "call_type": "sync",
+      "input_params": [
+        { "code": "interval", "name": "上报周期", "data_type": "int", "unit": "s", "min": 1 }
+      ],
+      "output_params": [
+        { "code": "accepted", "name": "是否接受", "data_type": "bool" }
+      ]
+    }
   ]
 }
 ```
@@ -88,10 +124,11 @@ vendor-xxx-1.0.0.zip
 
 ## 4. 下一步待办任务（可直接交给其他 AI 执行）
 
-1. **完善 TSL 编辑器（P0）**
-   - 前端支持编辑 `enum_specs`（枚举键值列表）与 `struct` 嵌套子字段；
-   - 支持可视化编辑 `Events.output_params` 与 `Services.input_params / output_params`；
-   - 支持 **TSL JSON 导入 / 导出**（校验必填结构后回填）。
+1. **完善 TSL 编辑器（P0，已完成 2026-12-22）**
+   - 已支持 `enum_specs` 枚举键值列表与 `struct` 递归子字段可视化编辑；
+   - 已支持 `Events.output_params` 与 `Services.input_params / output_params` 可视化编辑；
+   - 已支持 TSL JSON 文件导入 / 导出，导入时校验必填结构并回填；
+   - 校验与序列化逻辑位于 `web/src/lib/tsl.ts`，测试位于 `web/tests/tsl.test.mjs`（`cd web; npm test`）。
 2. **TSL 版本化（草稿 / 发布）（P1）**
    - `iot_products` 增加 `version` 与 `publish_status`（`DRAFT` / `PUBLISHED`），避免直接改动影响存量设备规则。
 3. **独立告警规则引擎（P1）**
