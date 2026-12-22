@@ -145,6 +145,7 @@ export const IotManagePage: React.FC = () => {
 
   // Product & TSL modal
   const [prodOpen, setProdOpen] = useState(false);
+  const [editingProdId, setEditingProdId] = useState<string | null>(null);
   const [prodCode, setProdCode] = useState('');
   const [prodName, setProdName] = useState('');
   const [prodPluginId, setProdPluginId] = useState('');
@@ -236,24 +237,57 @@ export const IotManagePage: React.FC = () => {
     }
   };
 
+  const openCreateProduct = () => {
+    setEditingProdId(null);
+    setProdCode('');
+    setProdName('');
+    setProdPluginId('');
+    setTslProps([{ code: 'temperature', name: '环境温度', data_type: 'float', unit: '°C', access: 'r', min: -20, max: 40, step: 0.1 }]);
+    setTslEvents([{ code: 'high_temp_alarm', name: '高温告警', level: 'WARN' }]);
+    setTslServices([{ code: 'reboot', name: '远程重启', call_type: 'async' }]);
+    setProdOpen(true);
+  };
+
+  const openEditProduct = (prod: IoTProduct) => {
+    setEditingProdId(prod.id);
+    setProdCode(prod.product_code);
+    setProdName(prod.name);
+    setProdPluginId(prod.plugin_id || '');
+    setTslProps(prod.tsl_schema?.properties ?? []);
+    setTslEvents(prod.tsl_schema?.events ?? []);
+    setTslServices(prod.tsl_schema?.services ?? []);
+    setProdOpen(true);
+  };
+
   const handleCreateProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
     try {
-      await apiClient.post('/iot-api/api/v1/iot/products', {
-        product_code: prodCode.trim(),
-        name: prodName.trim(),
-        plugin_id: prodPluginId || null,
-        tsl_schema: {
-          properties: tslProps.filter((p) => p.code.trim()),
-          events: tslEvents.filter((ev) => ev.code.trim()),
-          services: tslServices.filter((sv) => sv.code.trim()),
-        },
-      });
+      const tsl_schema = {
+        properties: tslProps.filter((p) => p.code.trim()),
+        events: tslEvents.filter((ev) => ev.code.trim()),
+        services: tslServices.filter((sv) => sv.code.trim()),
+      };
+      if (editingProdId) {
+        await apiClient.put(`/iot-api/api/v1/iot/products/${editingProdId}`, {
+          name: prodName.trim(),
+          plugin_id: prodPluginId || null,
+          tsl_schema,
+        });
+        notifySuccess('已更新产品与物模型（TSL）');
+      } else {
+        await apiClient.post('/iot-api/api/v1/iot/products', {
+          product_code: prodCode.trim(),
+          name: prodName.trim(),
+          plugin_id: prodPluginId || null,
+          tsl_schema,
+        });
+        notifySuccess('已创建产品与物模型（TSL）');
+      }
       setProdOpen(false);
+      setEditingProdId(null);
       setProdCode('');
       setProdName('');
-      notifySuccess('已创建产品与物模型（TSL）');
       await loadAll();
     } finally {
       setSaving(false);
@@ -426,6 +460,7 @@ export const IotManagePage: React.FC = () => {
       title: '操作',
       render: (r) => (
         <div className="flex items-center gap-2">
+          <Button variant="link" size="xs" onClick={() => openEditProduct(r)}>编辑</Button>
           <Button variant="link" size="xs" onClick={() => setTslJsonModal(r)}>查看 TSL</Button>
           <Button
             variant="link-danger"
@@ -585,7 +620,7 @@ export const IotManagePage: React.FC = () => {
           rowKey={(r) => r.id}
           loading={loading}
           onRefresh={() => void loadAll()}
-          toolbarRight={<Button variant="primary" size="sm" icon={<Plus className="h-3.5 w-3.5" />} onClick={() => setProdOpen(true)}>新建产品与物模型</Button>}
+          toolbarRight={<Button variant="primary" size="sm" icon={<Plus className="h-3.5 w-3.5" />} onClick={openCreateProduct}>新建产品与物模型</Button>}
         />
       )}
 
@@ -642,10 +677,10 @@ export const IotManagePage: React.FC = () => {
         </form>
       </ModalDialog>
 
-      <ModalDialog open={prodOpen} onClose={() => setProdOpen(false)} title="新建产品与物模型（TSL）" maxWidthClass="max-w-xl">
+      <ModalDialog open={prodOpen} onClose={() => setProdOpen(false)} title={editingProdId ? '编辑产品与物模型（TSL）' : '新建产品与物模型（TSL）'} maxWidthClass="max-w-xl">
         <form onSubmit={handleCreateProduct} className="space-y-3 text-xs">
           <div className="grid grid-cols-3 gap-2">
-            <div><label className="tian-required mb-1 block font-medium">产品编码</label><input required className="ant-input h-9 w-full px-2 font-mono" value={prodCode} onChange={(e) => setProdCode(e.target.value)} placeholder="gas-sensor-v1" /></div>
+            <div><label className="tian-required mb-1 block font-medium">产品编码</label><input required disabled={Boolean(editingProdId)} className="ant-input h-9 w-full px-2 font-mono" value={prodCode} onChange={(e) => setProdCode(e.target.value)} placeholder="gas-sensor-v1" /></div>
             <div><label className="tian-required mb-1 block font-medium">产品名称</label><input required className="ant-input h-9 w-full px-2" value={prodName} onChange={(e) => setProdName(e.target.value)} placeholder="可燃气体探测器" /></div>
             <div>
               <label className="mb-1 block font-medium">驱动插件</label>
