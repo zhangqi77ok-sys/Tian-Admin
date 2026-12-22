@@ -1,0 +1,187 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: ehs-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ehs}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ehs_dev_password}
+      POSTGRES_DB: postgres
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./infra/postgres/init-dbs.sql:/docker-entrypoint-initdb.d/01-init-dbs.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ehs} -d ehs_iam_catalog_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    container_name: ehs-valkey
+    restart: unless-stopped
+    command: ["valkey-server", "--appendonly", "yes", "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      - "${VALKEY_PORT:-6379}:6379"
+    volumes:
+      - valkey_data:/data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  nats:
+    image: nats:2.10-alpine
+    container_name: ehs-nats
+    restart: unless-stopped
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    ports:
+      - "${NATS_PORT:-4222}:4222"
+      - "${NATS_MONITOR_PORT:-8222}:8222"
+    volumes:
+      - nats_data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8222/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  rustfs:
+    image: rustfs/rustfs:latest
+    container_name: ehs-rustfs
+    restart: unless-stopped
+    ports:
+      - "${RUSTFS_API_PORT:-9000}:9000"
+      - "${RUSTFS_CONSOLE_PORT:-9001}:9001"
+    environment:
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-rustfsadmin}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-rustfsadmin123}
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: "0.0.0.0:9000"
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_CONSOLE_ADDRESS: "0.0.0.0:9001"
+    volumes:
+      - rustfs_data:/data
+
+  nacos:
+    image: nacos/nacos-server:v2.4.3
+    container_name: ehs-nacos
+    restart: unless-stopped
+    environment:
+      MODE: standalone
+      JVM_XMS: 256m
+      JVM_XMX: 512m
+      JVM_XMN: 128m
+      NACOS_AUTH_ENABLE: "false"
+      PREFER_HOST_MODE: hostname
+    ports:
+      - "${NACOS_PORT:-8848}:8848"
+      - "${NACOS_GRPC_PORT:-9848}:9848"
+    volumes:
+      - nacos_data:/home/nacos/data
+
+  apisix:
+    image: apache/apisix:3.11.0-debian
+    container_name: ehs-apisix
+    restart: unless-stopped
+    ports:
+      - "${APISIX_PORT:-9080}:9080"
+    volumes:
+      - ./ops/apisix/config.yaml:/usr/local/apisix/conf/config.yaml:ro
+      - ./ops/apisix/apisix.yaml:/usr/local/apisix/conf/apisix.yaml:ro
+    depends_on:
+      - nacos
+      - iam-service
+
+  db-migrator:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    container_name: ehs-db-migrator
+    restart: "no"
+    command: ["python", "scripts/migrate_all.py"]
+    environment:
+      IAM_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:-ehs_dev_password}@postgres:5432/ehs_iam_catalog_db
+      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:-dev-internal-context-hmac-secret-32bytes}
+      JWT_SECRET: ${JWT_SECRET:-dev-iam-jwt-secret-change-in-production-32bytes}
+      AUTO_SEED_DEMO: ${AUTO_SEED_DEMO:-true}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  iam-service:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    container_name: ehs-iam-service
+    restart: unless-stopped
+    command: ["uvicorn", "iam_service.asgi:app", "--host", "0.0.0.0", "--port", "8001"]
+    environment:
+      IAM_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:-ehs_dev_password}@postgres:5432/ehs_iam_catalog_db
+      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:-dev-internal-context-hmac-secret-32bytes}
+      IAM_INTERNAL_CONTEXT_SECRET: ${INTERNAL_AUTH_SECRET:-dev-internal-context-hmac-secret-32bytes}
+      JWT_SECRET: ${JWT_SECRET:-dev-iam-jwt-secret-change-in-production-32bytes}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+      VALKEY_URL: redis://valkey:6379/0
+      NATS_URL: nats://nats:4222
+      RUSTFS_ENDPOINT: ${RUSTFS_ENDPOINT:-http://rustfs:9000}
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-rustfsadmin}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-rustfsadmin123}
+      RUSTFS_BUCKET: ${RUSTFS_BUCKET:-admin-files}
+      NACOS_ENABLED: ${NACOS_ENABLED:-true}
+      NACOS_SERVER_ADDR: ${NACOS_SERVER_ADDR:-http://nacos:8848}
+      NACOS_NAMESPACE: ${NACOS_NAMESPACE:-public}
+      NACOS_GROUP: ${NACOS_GROUP:-DEFAULT_GROUP}
+    ports:
+      - "${IAM_PORT:-8001}:8001"
+    volumes:
+      - ehs_uploads:/app/data/uploads
+    depends_on:
+      db-migrator:
+        condition: service_completed_successfully
+      valkey:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/healthz', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    container_name: ehs-web
+    restart: unless-stopped
+    ports:
+      - "${WEB_PORT:-5173}:80"
+    depends_on:
+      iam-service:
+        condition: service_healthy
+      apisix:
+        condition: service_started
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.62
+    container_name: ehs-jaeger
+    profiles: ["observability"]
+    restart: unless-stopped
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "${JAEGER_UI_PORT:-16686}:16686"
+      - "${JAEGER_OTLP_GRPC_PORT:-4317}:4317"
+      - "${JAEGER_OTLP_HTTP_PORT:-4318}:4318"
+
+volumes:
+  pg_data:
+  valkey_data:
+  nats_data:
+  ehs_uploads:
+  rustfs_data:
+  nacos_data:

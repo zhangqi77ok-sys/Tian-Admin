@@ -1,0 +1,49 @@
+[project]
+name = "ehs-admin-system"
+version = "0.1.0"
+description = "Enterprise Multi-Tenant IAM & Admin Platform"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "ehs-auth-sdk",
+    "iam-service",
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "httpx>=0.27.0",
+    "ruff>=0.6.0",
+    "aiosqlite>=0.20.0",
+    "pyotp>=2.9.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = [
+    "libs/ehs-auth-sdk",
+    "services/iam-service",
+]
+
+[tool.uv.sources]
+ehs-auth-sdk = { workspace = true }
+iam-service = { workspace = true }
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["B008", "UP042"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"

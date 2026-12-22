@@ -1,0 +1,52 @@
+routes:
+  - id: iam-api-route
+    name: iam-service-via-nacos
+    uri: /iam-api/*
+    upstream:
+      type: roundrobin
+      discovery_type: nacos
+      service_name: iam-service
+      discovery_args:
+        group_name: DEFAULT_GROUP
+    plugins:
+      proxy-rewrite:
+        regex_uri:
+          - "^/iam-api/(.*)"
+          - "/$1"
+      limit-count:
+        count: 600
+        time_window: 60
+        key_type: var
+        key: remote_addr
+        rejected_code: 429
+        show_limit_quota_header: true
+      response-rewrite:
+        headers:
+          set:
+            X-Gateway: apache-apisix
+
+  - id: storage-s3-route
+    name: rustfs-s3-proxy
+    uri: /s3/*
+    upstream:
+      type: roundrobin
+      nodes:
+        "rustfs:9000": 1
+    plugins:
+      proxy-rewrite:
+        regex_uri:
+          - "^/s3/(.*)"
+          - "/$1"
+      response-rewrite:
+        headers:
+          set:
+            X-Gateway: apache-apisix
+
+  - id: apisix-healthz
+    uri: /gateway/healthz
+    plugins:
+      mocking:
+        response_status: 200
+        content_type: "text/plain"
+        response_example: "ok\n"
+#END

@@ -1,0 +1,49 @@
+FROM python:3.12-slim AS builder
+
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+# Copy workspace metadata and member pyproject files first for layer caching
+COPY pyproject.toml uv.lock .python-version README.md ./
+COPY libs/ehs-auth-sdk/pyproject.toml ./libs/ehs-auth-sdk/pyproject.toml
+COPY services/iam-service/pyproject.toml ./services/iam-service/pyproject.toml
+
+# Install third-party workspace dependencies first (cached unless lockfile changes)
+RUN uv sync --frozen --no-dev --all-packages --no-install-workspace
+
+# Copy source code, Alembic configs, and migration scripts
+COPY libs/ehs-auth-sdk ./libs/ehs-auth-sdk
+COPY services/iam-service ./services/iam-service
+COPY scripts ./scripts
+
+# Install local workspace packages into .venv
+RUN uv sync --frozen --no-dev --all-packages
+
+
+FROM python:3.12-slim AS runtime
+
+ENV PATH="/app/.venv/bin:${PATH}" \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
+
+WORKDIR /app
+
+# Create non-root runtime user and persistent upload directory
+RUN useradd --create-home --shell /bin/bash --uid 10001 ehs \
+    && mkdir -p /app/data/uploads \
+    && chown -R ehs:ehs /app/data
+
+COPY --from=builder --chown=ehs:ehs /app/.venv /app/.venv
+COPY --from=builder --chown=ehs:ehs /app/pyproject.toml /app/pyproject.toml
+COPY --from=builder --chown=ehs:ehs /app/libs /app/libs
+COPY --from=builder --chown=ehs:ehs /app/services /app/services
+COPY --from=builder --chown=ehs:ehs /app/scripts /app/scripts
+
+USER ehs
+
+EXPOSE 8001

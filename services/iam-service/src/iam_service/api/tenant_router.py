@@ -1,0 +1,203 @@
+"""Tenant hierarchy, subtree drill-down, SaaS package flags, and role template push-down endpoints."""
+
+from __future__ import annotations
+
+from ehs_auth_sdk.context import TenantContext
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from iam_service.api.deps import (
+    IAMContainer,
+    get_actor_id,
+    get_container,
+    get_optional_actor_ctx,
+    get_session,
+)
+from iam_service.exceptions import CrossTenantAccessError, ValidationError
+from iam_service.schemas.rbac import RoleOut
+from iam_service.schemas.tenant import (
+    DrilldownCheckResponse,
+    RoleTemplatePushRequest,
+    TenantCreate,
+    TenantFeatureFlagsUpdate,
+    TenantMenusUpdate,
+    TenantOut,
+)
+
+router = APIRouter(prefix="/api/v1/tenants", tags=["tenants"])
+
+
+def _enrich_tenant(
+    container: IAMContainer,
+    dict_map: dict,
+    tenant,
+    *,
+    menu_count: int = 0,
+) -> TenantOut:
+    item = TenantOut.model_validate(tenant)
+    item.tenant_type_label, _ = container.dict_service.translate_from_map(
+        dict_map, "tenant_type", tenant.tenant_type
+    )
+    item.isolation_mode_label, _ = container.dict_service.translate_from_map(
+        dict_map, "isolation_mode", tenant.isolation_mode
+    )
+    item.status_label, _ = container.dict_service.translate_from_map(
+        dict_map, "status", tenant.status
+    )
+    item.menu_count = menu_count
+    return item
+
+
+@router.get("", response_model=list[TenantOut])
+async def list_tenants(
+    root_tenant_id: str | None = Query(default=None),
+    session: AsyncSession = Depends(get_session),
+    container: IAMContainer = Depends(get_container),
+) -> list[TenantOut]:
+    tenants = await container.tenant_service.list_tenants(
+        session, root_tenant_id=root_tenant_id
+    )
+    dict_map = await container.dict_service.get_dict_map(session)
+    menu_counts = await container.tenant_service.get_menu_counts_for_tenants(
+        session, [t.id for t in tenants]
+    )
+    return [
+        _enrich_tenant(container, dict_map, t, menu_count=menu_counts.get(t.id, 0))
+        for t in tenants
+    ]
+
+
+@router.post("", response_model=TenantOut, status_code=201)
+async def create_tenant(
+    payload: TenantCreate,
+    session: AsyncSession = Depends(get_session),
+    container: IAMContainer = Depends(get_container),
+    actor_id: str = Depends(get_actor_id),
+) -> TenantOut:
+    tenant = await container.tenant_service.create_tenant(session, payload, actor_id=actor_id)
+    dict_map = await container.dict_service.get_dict_map(session)
+    return _enrich_tenant(container, dict_map, tenant, menu_count=0)
+
+
+@router.get("/{tenant_id}", response_model=TenantOut)
+async def get_tenant(
+    tenant_id: str,
+    session: AsyncSession = Depends(get_session),
+    container: IAMContainer = Depends(get_container),
+) -> TenantOut:
+    tenant = await container.tenant_service.get_tenant(session, tenant_id)
+    dict_map = await container.dict_service.get_dict_map(session)
+    menu_counts = await container.tenant_service.get_menu_counts_for_tenants(
+        session, [tenant.id]
+    )
+    return _enrich_tenant(
+        container, dict_map, tenant, menu_count=menu_counts.get(tenant.id, 0)
+    )
+
+
+@router.get("/{tenant_id}/menus", response_model=dict[str, list[str]])
+async def get_tenant_menus(
+    tenant_id: str,
+    session: AsyncSession = Depends(get_session),
+    container: IAMContainer = Depends(get_container),
+) -> dict[str, list[str]]:
+    menu_ids = await container.tenant_service.get_tenant_menu_ids(session, tenant_id)
+    return {"menu_ids": menu_ids}
+
+
+@router.put("/{tenant_id}/menus", response_model=dict[str, list[str]])
+async def update_tenant_menus(
+    tenant_id: str,
+    payload: TenantMenusUpdate,
+    session: AsyncSession = Depends(get_session),
+    container: IAMContainer = Depends(get_container),
+    actor_id: str = Depends(get_actor_id),
+) -> dict[str, list[str]]:
+    menu_ids = await container.tenant_service.set_tenant_menus(
+        session, tenant_id, payload.menu_ids, actor_id=actor_id
+    )
+    return {"menu_ids": menu_ids}
+
+
+@router.get("/{tenant_id}/descendants", response_model=list[TenantOut])
+async def list_descendants(
+    tenant_id: str,
+    include_self: bool = Query(default=True),
+    session: AsyncSession = Depends(get_session),
+    container: IAMContainer = Depends(get_container),
+) -> list[TenantOut]:
+    tenants = await container.tenant_service.list_descendants(
+        session, tenant_id, include_self=include_self
+    )
+    dict_map = await container.dict_service.get_dict_map(session)
+    return [_enrich_tenant(container, dict_map, t) for t in tenants]
+
+
+@router.get("/{tenant_id}/drilldown-check", response_model=DrilldownCheckResponse)
+async def check_subtree_drilldown(
+    tenant_id: str,
+    actor_root_tenant_id: str | None = Query(default=None),
+    actor_scope_path: str | None = Query(default=None),
+    enforce: bool = Query(default=False),
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
+    session: AsyncSession = Depends(get_session),
+    container: IAMContainer = Depends(get_container),
+) -> DrilldownCheckResponse:
+    root_id = actor_root_tenant_id or (ctx.root_tenant_id if ctx else None)
+    scope_path = actor_scope_path or (ctx.effective_tenant_path if ctx else None)
+    if not root_id or not scope_path:
+        raise ValidationError(
+            "Provide actor_root_tenant_id and actor_scope_path (or authenticate with Bearer token)."
+        )
+
+    allowed, reason, target = await container.tenant_service.verify_subtree_drilldown(
+        session,
+        actor_root_tenant_id=root_id,
+        actor_scope_path=scope_path,
+        target_tenant_id=tenant_id,
+    )
+    if enforce and not allowed:
+        raise CrossTenantAccessError(reason)
+
+    return DrilldownCheckResponse(
+        allowed=allowed,
+        reason=reason,
+        actor_scope_path=scope_path,
+        target_tenant_id=target.id,
+        target_path=target.path,
+    )
+
+
+@router.put("/{tenant_id}/feature-flags", response_model=TenantOut)
+async def update_feature_flags(
+    tenant_id: str,
+    payload: TenantFeatureFlagsUpdate,
+    session: AsyncSession = Depends(get_session),
+    container: IAMContainer = Depends(get_container),
+    actor_id: str = Depends(get_actor_id),
+) -> TenantOut:
+    tenant = await container.tenant_service.update_feature_flags(
+        session, tenant_id, payload, actor_id=actor_id
+    )
+    return TenantOut.model_validate(tenant)
+
+
+@router.post("/{tenant_id}/push-role-template", response_model=list[RoleOut])
+async def push_role_template(
+    tenant_id: str,
+    payload: RoleTemplatePushRequest,
+    session: AsyncSession = Depends(get_session),
+    container: IAMContainer = Depends(get_container),
+    actor_id: str = Depends(get_actor_id),
+) -> list[RoleOut]:
+    roles = await container.tenant_service.push_role_template(
+        session, tenant_id, payload, actor_id=actor_id
+    )
+    out: list[RoleOut] = []
+    for role in roles:
+        _, perms, scopes = await container.rbac_compiler.get_role_details(session, role.id)
+        item = RoleOut.model_validate(role)
+        item.permission_codes = perms
+        item.data_scopes = scopes
+        out.append(item)
+    return out

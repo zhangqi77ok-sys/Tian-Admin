@@ -1,0 +1,162 @@
+"""FastAPI dependency container and session / auth context helpers for iam-service."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+
+from ehs_auth_sdk.context import TenantContext, tenant_context_scope
+from ehs_auth_sdk.events import EventBus, InMemoryEventBus
+from ehs_auth_sdk.pep import INTERNAL_CONTEXT_HEADER
+from ehs_auth_sdk.telemetry import InMemoryTraceStore
+from ehs_auth_sdk.token import verify_internal_context
+from fastapi import Depends, HTTPException, Request
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from iam_service.config import IAMSettings
+from iam_service.database import IAMDatabase
+from iam_service.exceptions import AuthenticationError
+from iam_service.services.audit_service import AuditService
+from iam_service.services.auth_service import AuthService, OIDCProviderRegistry
+from iam_service.services.dict_service import DictService
+from iam_service.services.governance_service import GovernanceService
+from iam_service.services.menu_service import MenuService
+from iam_service.services.org_service import OrgService
+from iam_service.services.position_service import PositionService
+from iam_service.services.rbac_compiler import (
+    IAMDirectSnapshotProvider,
+    RBACCompilerService,
+)
+from iam_service.services.tenant_service import TenantService
+
+
+@dataclass
+class IAMContainer:
+    """Service container wired into FastAPI app.state."""
+
+    settings: IAMSettings
+    db: IAMDatabase
+    event_bus: EventBus
+    trace_store: InMemoryTraceStore
+    oidc_registry: OIDCProviderRegistry
+    audit_service: AuditService
+    tenant_service: TenantService
+    org_service: OrgService
+    rbac_compiler: RBACCompilerService
+    governance_service: GovernanceService
+    auth_service: AuthService
+    dict_service: DictService
+    menu_service: MenuService
+    position_service: PositionService
+    snapshot_provider: IAMDirectSnapshotProvider
+
+    @classmethod
+    def build(
+        cls,
+        *,
+        db: IAMDatabase,
+        settings: IAMSettings | None = None,
+        event_bus: EventBus | None = None,
+        trace_store: InMemoryTraceStore | None = None,
+        oidc_registry: OIDCProviderRegistry | None = None,
+    ) -> IAMContainer:
+        cfg = settings or IAMSettings()
+        bus: EventBus = event_bus if event_bus is not None else InMemoryEventBus()
+        store = trace_store if trace_store is not None else InMemoryTraceStore()
+        oidc = oidc_registry or OIDCProviderRegistry()
+
+        audit_svc = AuditService()
+        tenant_svc = TenantService(cfg, audit_svc)
+        org_svc = OrgService(cfg, audit_svc)
+        rbac_svc = RBACCompilerService(tenant_svc, org_svc, audit_svc, trace_exporter=store)
+        gov_svc = GovernanceService(
+            tenant_svc, org_svc, rbac_svc, audit_svc, bus, trace_exporter=store
+        )
+        auth_svc = AuthService(
+            cfg, tenant_svc, org_svc, rbac_svc, audit_svc, oidc, trace_exporter=store
+        )
+        dict_svc = DictService()
+        menu_svc = MenuService(org_svc, tenant_svc, rbac_svc)
+        pos_svc = PositionService(tenant_svc, org_svc)
+        provider = IAMDirectSnapshotProvider(db.session_factory, rbac_svc)
+
+        return cls(
+            settings=cfg,
+            db=db,
+            event_bus=bus,
+            trace_store=store,
+            oidc_registry=oidc,
+            audit_service=audit_svc,
+            tenant_service=tenant_svc,
+            org_service=org_svc,
+            rbac_compiler=rbac_svc,
+            governance_service=gov_svc,
+            auth_service=auth_svc,
+            dict_service=dict_svc,
+            menu_service=menu_svc,
+            position_service=pos_svc,
+            snapshot_provider=provider,
+        )
+
+
+def get_container(request: Request) -> IAMContainer:
+    return request.app.state.container
+
+
+async def get_session(
+    container: IAMContainer = Depends(get_container),
+) -> AsyncIterator[AsyncSession]:
+    async with container.db.session_factory() as session:
+        try:
+            yield session
+            await session.commit()
+        except Exception:
+            await session.rollback()
+            raise
+
+
+async def get_optional_actor_ctx(
+    request: Request,
+    container: IAMContainer = Depends(get_container),
+) -> AsyncIterator[TenantContext | None]:
+    ctx: TenantContext | None = None
+    signed = request.headers.get(INTERNAL_CONTEXT_HEADER)
+    if signed:
+        try:
+            ctx = verify_internal_context(signed, container.settings.internal_context_secret)
+        except Exception as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+    else:
+        auth = request.headers.get("Authorization")
+        if auth and auth.lower().startswith("bearer "):
+            token = auth[7:].strip()
+            try:
+                ctx = container.auth_service.verify_bearer_token(token)
+            except AuthenticationError as exc:
+                raise HTTPException(status_code=401, detail=exc.message) from exc
+
+    if ctx is not None:
+        with tenant_context_scope(ctx):
+            yield ctx
+    else:
+        yield None
+
+
+def require_actor_ctx(
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
+) -> TenantContext:
+    if ctx is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required (Bearer token or X-Internal-Context header).",
+        )
+    return ctx
+
+
+def get_actor_id(
+    request: Request,
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
+) -> str:
+    if ctx is not None:
+        return ctx.user_id
+    return request.headers.get("X-Actor-Id", "system")

@@ -1,0 +1,26 @@
+deployment:
+  role: data_plane
+  role_data_plane:
+    config_provider: yaml
+
+apisix:
+  node_listen: 9080
+  enable_ipv6: false
+  enable_admin: false
+
+discovery:
+  nacos:
+    host:
+      - "http://nacos:8848"
+    prefix: "/nacos/v1/"
+    fetch_interval: 5
+    weight: 100
+    timeout:
+      connect: 2000
+      send: 2000
+      read: 5000
+
+nginx_config:
+  worker_processes: 1
+  http:
+    enable_access_log: true

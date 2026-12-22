@@ -1,0 +1,23 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ehs-auth-sdk"
+version = "0.1.0"
+description = "Zero-trust multi-tenant authorization, sharding, RLS, and PEP SDK for EHS microservices"
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic>=2.7.0",
+    "sqlalchemy[asyncio]>=2.0.30",
+    "pyjwt>=2.8.0",
+    "cryptography>=42.0.0",
+    "fastapi>=0.111.0",
+]
+
+[project.optional-dependencies]
+nats = ["nats-py>=2.7.0"]
+postgres = ["asyncpg>=0.29.0"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ehs_auth_sdk"]
