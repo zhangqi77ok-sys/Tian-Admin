@@ -23,14 +23,14 @@ from pydantic import BaseModel, Field
 from sqlalchemy import event
 from sqlalchemy.engine import Connection, Engine, ExceptionContext
 
-from ehs_auth_sdk.context import TenantContext, get_tenant_context, set_trace_context_hook
+from tian_auth_sdk.context import TenantContext, get_tenant_context, set_trace_context_hook
 
 TRACEPARENT_HEADER = "traceparent"
 TRACE_ID_HEADER = "X-Trace-Id"
 SPAN_ID_HEADER = "X-Span-Id"
 PARENT_SPAN_ID_HEADER = "X-Parent-Span-Id"
 
-_logger = logging.getLogger("ehs_auth_sdk.telemetry")
+_logger = logging.getLogger("tian_auth_sdk.telemetry")
 
 _TRACEPARENT_RE = re.compile(r"^[0-9a-f]{2}-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$")
 _HEX32_RE = re.compile(r"^[0-9a-f]{32}$")
@@ -890,7 +890,7 @@ def attach_sql_tracing(
         _context: Any,
         _executemany: bool,
     ) -> None:
-        stack = conn.info.setdefault("_ehs_sql_trace_stack", [])
+        stack = conn.info.setdefault("_tian_sql_trace_stack", [])
         stack.append((time.time() * 1000.0, time.perf_counter(), statement))
 
     @event.listens_for(target, "after_cursor_execute")
@@ -902,7 +902,7 @@ def attach_sql_tracing(
         _context: Any,
         _executemany: bool,
     ) -> None:
-        stack = conn.info.get("_ehs_sql_trace_stack")
+        stack = conn.info.get("_tian_sql_trace_stack")
         if not stack:
             return
         start_time_ms, start_perf, orig_stmt = stack.pop()
@@ -946,7 +946,7 @@ def attach_sql_tracing(
     @event.listens_for(target, "handle_error")
     def _handle_error(exception_context: ExceptionContext) -> None:
         conn = exception_context.connection
-        stack = conn.info.get("_ehs_sql_trace_stack") if conn is not None else None
+        stack = conn.info.get("_tian_sql_trace_stack") if conn is not None else None
         if stack:
             start_time_ms, start_perf, orig_stmt = stack.pop()
             duration_ms = round((time.perf_counter() - start_perf) * 1000.0, 3)

@@ -12,11 +12,11 @@ from typing import Any
 from urllib.parse import quote
 from uuid import uuid4
 
-from ehs_auth_sdk.token import decrypt_field, encrypt_field
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from tian_auth_sdk.token import decrypt_field, encrypt_field
 
 from iam_service.api.deps import IAMContainer, get_container, get_session
 from iam_service.exceptions import ConflictError, IAMError, NotFoundError

@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from ehs_auth_sdk.events import DomainEvent, EventBus
-from ehs_auth_sdk.telemetry import SpanKind, TraceExporter, get_current_trace_id, start_span
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from tian_auth_sdk.events import DomainEvent, EventBus
+from tian_auth_sdk.telemetry import SpanKind, TraceExporter, get_current_trace_id, start_span
 
 from iam_service.exceptions import (
     ConflictError,

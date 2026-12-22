@@ -10,9 +10,9 @@ from typing import Any, Literal, Protocol, runtime_checkable
 
 from fastapi import HTTPException, Request
 
-from ehs_auth_sdk.context import ActorType, TenantContext, tenant_context_scope
-from ehs_auth_sdk.contracts import CompiledAuthzSnapshot, RiskTier
-from ehs_auth_sdk.token import (
+from tian_auth_sdk.context import ActorType, TenantContext, tenant_context_scope
+from tian_auth_sdk.contracts import CompiledAuthzSnapshot, RiskTier
+from tian_auth_sdk.token import (
     TokenConfig,
     TokenError,
     verify_access_token,

@@ -117,7 +117,7 @@ export const GlobalErrorBanner: React.FC = () => {
       {successToast && (
         <div
           role="status"
-          className="ehs-pop-in pointer-events-auto flex items-start gap-2.5 rounded-[8px] border border-[#b7eb8f] bg-white px-3.5 py-2.5 text-[12.5px] text-black/85 shadow-lg"
+          className="tian-pop-in pointer-events-auto flex items-start gap-2.5 rounded-[8px] border border-[#b7eb8f] bg-white px-3.5 py-2.5 text-[12.5px] text-black/85 shadow-lg"
         >
           <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#52c41a]" />
           <div className="min-w-0 flex-1">
@@ -141,7 +141,7 @@ export const GlobalErrorBanner: React.FC = () => {
           <div
             key={err.id}
             role="alert"
-            className="ehs-pop-in pointer-events-auto flex items-start gap-2.5 rounded-[8px] border border-[#ffccc7] bg-white px-3.5 py-2.5 text-[12.5px] shadow-lg"
+            className="tian-pop-in pointer-events-auto flex items-start gap-2.5 rounded-[8px] border border-[#ffccc7] bg-white px-3.5 py-2.5 text-[12.5px] shadow-lg"
           >
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#ff4d4f]" />
             <div className="min-w-0 flex-1">

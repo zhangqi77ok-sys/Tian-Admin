@@ -7,12 +7,12 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pyotp
 import pytest
-from ehs_auth_sdk.contracts import DataScopeType, FieldVisibility
-from ehs_auth_sdk.events import InMemoryEventBus
 from iam_service.config import IAMSettings
 from iam_service.main import create_app
 from iam_service.models.audit import AuditLog
 from sqlalchemy import update
+from tian_auth_sdk.contracts import DataScopeType, FieldVisibility
+from tian_auth_sdk.events import InMemoryEventBus
 
 
 def _make_iam_settings() -> IAMSettings:

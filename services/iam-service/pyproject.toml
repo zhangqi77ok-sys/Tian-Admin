@@ -5,10 +5,10 @@ build-backend = "hatchling.build"
 [project]
 name = "iam-service"
 version = "0.1.0"
-description = "Enterprise multi-tenant EHS IAM control-plane microservice"
+description = "Tian-Admin multi-tenant IAM control-plane microservice"
 requires-python = ">=3.12"
 dependencies = [
-    "ehs-auth-sdk",
+    "tian-auth-sdk",
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.30.0",
     "sqlalchemy>=2.0.30",

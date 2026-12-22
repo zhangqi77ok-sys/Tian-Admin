@@ -1,4 +1,4 @@
-"""Unit & security tests for ehs_auth_sdk: ContextVar, sharding, RLS, crypto, PEP, field policies."""
+"""Unit & security tests for tian_auth_sdk: ContextVar, sharding, RLS, crypto, PEP, field policies."""
 
 from __future__ import annotations
 
@@ -8,7 +8,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from ehs_auth_sdk.context import (
+from sqlalchemy import String, select, text
+from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.pool import StaticPool
+from tian_auth_sdk.context import (
     ActorType,
     SecurityContextMissingError,
     TenantContext,
@@ -16,27 +20,27 @@ from ehs_auth_sdk.context import (
     require_tenant_context,
     tenant_context_scope,
 )
-from ehs_auth_sdk.contracts import (
+from tian_auth_sdk.contracts import (
     CompiledAuthzSnapshot,
     DataScopeType,
     FieldVisibility,
     ModuleDataScope,
     RiskTier,
 )
-from ehs_auth_sdk.events import DomainEvent, InMemoryEventBus
-from ehs_auth_sdk.pep import (
+from tian_auth_sdk.events import DomainEvent, InMemoryEventBus
+from tian_auth_sdk.pep import (
     AuthzDeniedError,
     CachedSnapshotProvider,
     InMemorySnapshotCache,
     PEPGuard,
 )
-from ehs_auth_sdk.rls import attach_pg_rls_listener, system_bypass_scope
-from ehs_auth_sdk.scope_compiler import (
+from tian_auth_sdk.rls import attach_pg_rls_listener, system_bypass_scope
+from tian_auth_sdk.scope_compiler import (
     apply_field_policy,
     compile_data_scope_filters,
     filter_writable_fields,
 )
-from ehs_auth_sdk.sharding import (
+from tian_auth_sdk.sharding import (
     AsyncShardRouter,
     MissingShardKeyError,
     UnknownShardError,
@@ -44,7 +48,7 @@ from ehs_auth_sdk.sharding import (
     generate_uuid7,
     shard_gene_from_key,
 )
-from ehs_auth_sdk.token import (
+from tian_auth_sdk.token import (
     ContextSignatureError,
     TokenConfig,
     TokenError,
@@ -57,10 +61,6 @@ from ehs_auth_sdk.token import (
     verify_access_token,
     verify_internal_context,
 )
-from sqlalchemy import String, select, text
-from sqlalchemy.ext.asyncio import create_async_engine
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
-from sqlalchemy.pool import StaticPool
 
 
 class _ShardTestBase(DeclarativeBase):

@@ -1,6 +1,6 @@
-"""ehs_auth_sdk — Zero-trust multi-tenant authorization, sharding, RLS, and PEP SDK."""
+"""tian_auth_sdk — Zero-trust multi-tenant authorization, sharding, RLS, and PEP SDK."""
 
-from ehs_auth_sdk.context import (
+from tian_auth_sdk.context import (
     ActorType,
     SecurityContextMissingError,
     TenantContext,
@@ -8,7 +8,7 @@ from ehs_auth_sdk.context import (
     require_tenant_context,
     tenant_context_scope,
 )
-from ehs_auth_sdk.contracts import (
+from tian_auth_sdk.contracts import (
     CompiledAuthzSnapshot,
     DataScopeType,
     FieldVisibility,
@@ -16,8 +16,8 @@ from ehs_auth_sdk.contracts import (
     RiskTier,
     most_restrictive_visibility,
 )
-from ehs_auth_sdk.events import DomainEvent, EventBus, EventHandler, InMemoryEventBus, NatsEventBus
-from ehs_auth_sdk.pep import (
+from tian_auth_sdk.events import DomainEvent, EventBus, EventHandler, InMemoryEventBus, NatsEventBus
+from tian_auth_sdk.pep import (
     INTERNAL_CONTEXT_HEADER,
     AuthzContext,
     AuthzDeniedError,
@@ -28,17 +28,17 @@ from ehs_auth_sdk.pep import (
     build_authz_dependency,
     extract_context_from_request,
 )
-from ehs_auth_sdk.rls import (
+from tian_auth_sdk.rls import (
     attach_pg_rls_listener,
     is_system_bypass_active,
     system_bypass_scope,
 )
-from ehs_auth_sdk.scope_compiler import (
+from tian_auth_sdk.scope_compiler import (
     apply_field_policy,
     compile_data_scope_filters,
     filter_writable_fields,
 )
-from ehs_auth_sdk.sharding import (
+from tian_auth_sdk.sharding import (
     AsyncShardRouter,
     MissingShardKeyError,
     ShardConfig,
@@ -47,7 +47,7 @@ from ehs_auth_sdk.sharding import (
     generate_uuid7,
     shard_gene_from_key,
 )
-from ehs_auth_sdk.telemetry import (
+from tian_auth_sdk.telemetry import (
     PARENT_SPAN_ID_HEADER,
     SPAN_ID_HEADER,
     TRACE_ID_HEADER,
@@ -73,7 +73,7 @@ from ehs_auth_sdk.telemetry import (
     set_global_trace_exporter,
     start_span,
 )
-from ehs_auth_sdk.token import (
+from tian_auth_sdk.token import (
     ContextSignatureError,
     InvalidTokenError,
     TokenConfig,

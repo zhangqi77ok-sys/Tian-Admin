@@ -8,7 +8,7 @@
 This document specifies the concrete technical design, workspace layout, frozen SDK contracts, phased milestones, and mandatory security acceptance gates for the **Enterprise Multi-Tenant Admin Platform** (with `hazard-service` serving as the reference sharded vertical business microservice).
 
 Core architectural invariants:
-1. **Zero Cross-DB Joins between IAM and Business Data**: `iam-service` owns the independent `ehs_iam_catalog_db` control plane and compiles immutable `CompiledAuthzSnapshot` artifacts. Downstream microservices enforce authorization locally via `ehs-auth-sdk` PEP without joining IAM tables.
+1. **Zero Cross-DB Joins between IAM and Business Data**: `iam-service` owns the independent `ehs_iam_catalog_db` control plane and compiles immutable `CompiledAuthzSnapshot` artifacts. Downstream microservices enforce authorization locally via `tian-auth-sdk` PEP without joining IAM tables.
 2. **Co-Located Sharding by `root_tenant_id`**: Every tenant hierarchy (Group -> Subsidiary -> Plant) shares a single `root_tenant_id` and inherits a co-located `db_shard_key` (e.g., `shard_01`, `shard_02`, or `dedicated_db_<corp>`). Group-level drill-down queries stay single-shard with zero distributed joins.
 3. **Defense-in-Depth Multi-Tenant Isolation**:
    - **Layer 1 (Routing)**: `AsyncShardRouter` routes solely by signed server-side `TenantContext.db_shard_key` and refuses execution (`MissingShardKeyError`) when context is absent.
@@ -47,7 +47,7 @@ e:\AdminSystem\
 ├── docs/
 │   └── development_plan.md
 ├── libs/
-│   └── ehs-auth-sdk/               # Shared zero-trust SDK (package: ehs_auth_sdk)
+│   └── tian-auth-sdk/               # Shared zero-trust SDK (package: tian_auth_sdk)
 ├── services/
 │   ├── iam-service/                # Control plane microservice (package: iam_service)
 │   └── hazard-service/             # Reference sharded business microservice (package: hazard_service)
@@ -120,24 +120,24 @@ e:\AdminSystem\
 
 ---
 
-## 6. Frozen Shared SDK Contracts (`libs/ehs-auth-sdk`)
+## 6. Frozen Shared SDK Contracts (`libs/tian-auth-sdk`)
 
 | Module | Exported Public Symbols |
 | --- | --- |
-| `ehs_auth_sdk.context` | `ActorType`, `TenantContext`, `SecurityContextMissingError`, `get_tenant_context`, `require_tenant_context`, `tenant_context_scope` |
-| `ehs_auth_sdk.contracts` | `DataScopeType`, `FieldVisibility`, `RiskTier`, `ModuleDataScope`, `CompiledAuthzSnapshot`, `most_restrictive_visibility` |
-| `ehs_auth_sdk.token` | `TokenConfig`, `TokenError`, `TokenExpiredError`, `InvalidTokenError`, `ContextSignatureError`, `create_access_token`, `verify_access_token`, `sign_internal_context`, `verify_internal_context`, `encrypt_field`, `decrypt_field`, `blind_index_hmac` |
-| `ehs_auth_sdk.sharding` | `MissingShardKeyError`, `UnknownShardError`, `ShardConfig`, `AsyncShardRouter`, `generate_uuid7`, `extract_shard_gene`, `shard_gene_from_key` |
-| `ehs_auth_sdk.rls` | `SecurityContextMissingError`, `attach_pg_rls_listener`, `system_bypass_scope`, `is_system_bypass_active` |
-| `ehs_auth_sdk.scope_compiler` | `compile_data_scope_filters`, `apply_field_policy`, `filter_writable_fields` |
-| `ehs_auth_sdk.pep` | `AuthzDeniedError`, `SnapshotProvider`, `InMemorySnapshotCache`, `CachedSnapshotProvider`, `PEPGuard`, `AuthzContext`, `INTERNAL_CONTEXT_HEADER`, `extract_context_from_request`, `build_authz_dependency` |
-| `ehs_auth_sdk.events` | `DomainEvent`, `EventHandler`, `EventBus`, `InMemoryEventBus`, `NatsEventBus` |
+| `tian_auth_sdk.context` | `ActorType`, `TenantContext`, `SecurityContextMissingError`, `get_tenant_context`, `require_tenant_context`, `tenant_context_scope` |
+| `tian_auth_sdk.contracts` | `DataScopeType`, `FieldVisibility`, `RiskTier`, `ModuleDataScope`, `CompiledAuthzSnapshot`, `most_restrictive_visibility` |
+| `tian_auth_sdk.token` | `TokenConfig`, `TokenError`, `TokenExpiredError`, `InvalidTokenError`, `ContextSignatureError`, `create_access_token`, `verify_access_token`, `sign_internal_context`, `verify_internal_context`, `encrypt_field`, `decrypt_field`, `blind_index_hmac` |
+| `tian_auth_sdk.sharding` | `MissingShardKeyError`, `UnknownShardError`, `ShardConfig`, `AsyncShardRouter`, `generate_uuid7`, `extract_shard_gene`, `shard_gene_from_key` |
+| `tian_auth_sdk.rls` | `SecurityContextMissingError`, `attach_pg_rls_listener`, `system_bypass_scope`, `is_system_bypass_active` |
+| `tian_auth_sdk.scope_compiler` | `compile_data_scope_filters`, `apply_field_policy`, `filter_writable_fields` |
+| `tian_auth_sdk.pep` | `AuthzDeniedError`, `SnapshotProvider`, `InMemorySnapshotCache`, `CachedSnapshotProvider`, `PEPGuard`, `AuthzContext`, `INTERNAL_CONTEXT_HEADER`, `extract_context_from_request`, `build_authz_dependency` |
+| `tian_auth_sdk.events` | `DomainEvent`, `EventHandler`, `EventBus`, `InMemoryEventBus`, `NatsEventBus` |
 
 ---
 
 ## 7. Phased Delivery Milestones
 
-- **M0 — Workspace & Shared SDK Foundation**: Root `pyproject.toml`, Docker Compose infra, `docs/development_plan.md`, complete `libs/ehs-auth-sdk` passing `ruff check` and unit checks.
+- **M0 — Workspace & Shared SDK Foundation**: Root `pyproject.toml`, Docker Compose infra, `docs/development_plan.md`, complete `libs/tian-auth-sdk` passing `ruff check` and unit checks.
 - **M1 — IAM Control Plane (`services/iam-service`)**: Portable SQLAlchemy 2.0 models, PostgreSQL 16 Alembic DDL, 6 core services, internal snapshot API, What-If simulator, and hash-chain audit verifier.
 - **M2 — Reference Sharded Business Service (`services/hazard-service`)**: Multi-shard `HazardRecord` + `HazardFieldIndex` + `AgentHitlRequest` + `IdempotencyRecord` + `OutboxEvent`, RLS/partitioning Alembic DDL + `migrate_shards.py`, Dynamic SoD, field masking/write protection, and AI Agent MCP/HITL gateway.
 - **M3 — Automated Security & E2E Verification (`tests/`)**: SDK concurrency/sharding/RLS/PEP tests, IAM service suite, and multi-shard E2E security regression suite validating all 7 Security Acceptance Gates.
@@ -163,7 +163,7 @@ Release is blocked unless all 7 automated gates pass in CI (`uv run pytest -v` a
 
 ## 9. Full-Chain Distributed Tracing & Admin Console Architecture
 
-### 9.1 End-to-End W3C Trace Propagation (`ehs_auth_sdk.telemetry`)
+### 9.1 End-to-End W3C Trace Propagation (`tian_auth_sdk.telemetry`)
 Every user interaction in the React Admin Console generates a W3C `traceparent` (`00-{32hex}-{16hex}-01`) and `X-Trace-Id` header and propagates it continuously across the entire call stack:
 
 ```text

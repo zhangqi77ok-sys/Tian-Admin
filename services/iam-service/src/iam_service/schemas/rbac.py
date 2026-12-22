@@ -5,8 +5,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from ehs_auth_sdk.contracts import DataScopeType, RiskTier
 from pydantic import BaseModel, ConfigDict, Field
+from tian_auth_sdk.contracts import DataScopeType, RiskTier
 
 from iam_service.models.rbac import PermType
 

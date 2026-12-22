@@ -460,7 +460,7 @@ const FormilySchemaRenderer: React.FC<{
               component={[
                 () => (
                   <div className={spanClass}>
-                    <label className={`mb-1 block text-xs font-medium text-black/75 ${isReq ? 'ehs-required' : ''}`}>
+                    <label className={`mb-1 block text-xs font-medium text-black/75 ${isReq ? 'tian-required' : ''}`}>
                       {label}
                     </label>
                     {comp === 'select' && (
@@ -1127,21 +1127,21 @@ export const FormManagePage: React.FC = () => {
           <div className="ant-card flex flex-wrap items-end justify-between gap-3 px-4 py-3">
             <div className="grid flex-1 grid-cols-1 gap-3 sm:grid-cols-4">
               <div>
-                <label className="ehs-required mb-1 block text-xs font-medium text-black/70">所属单位</label>
+                <label className="tian-required mb-1 block text-xs font-medium text-black/70">所属单位</label>
                 <select className="ant-input h-8.5 w-full px-2 text-xs" value={tenantId} onChange={(e) => setTenantId(e.target.value)} disabled={Boolean(editingId)}>
                   {tenantOpts.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
                 </select>
               </div>
               <div>
-                <label className="ehs-required mb-1 block text-xs font-medium text-black/70">表单名称</label>
+                <label className="tian-required mb-1 block text-xs font-medium text-black/70">表单名称</label>
                 <input className="ant-input h-8.5 w-full px-2.5 text-xs" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="如 通用采购申请单" />
               </div>
               <div>
-                <label className="ehs-required mb-1 block text-xs font-medium text-black/70">表单编码</label>
+                <label className="tian-required mb-1 block text-xs font-medium text-black/70">表单编码</label>
                 <input className="ant-input h-8.5 w-full px-2.5 font-mono text-xs" value={formKey} onChange={(e) => setFormKey(e.target.value)} disabled={Boolean(editingId)} placeholder="如 purchase_request" />
               </div>
               <div>
-                <label className="ehs-required mb-1 block text-xs font-medium text-black/70">业务分类</label>
+                <label className="tian-required mb-1 block text-xs font-medium text-black/70">业务分类</label>
                 <select className="ant-input h-8.5 w-full px-2 text-xs" value={category} onChange={(e) => setCategory(e.target.value)}>
                   {categoryOptions.map((opt) => (
                     <option key={opt.value} value={opt.value}>
@@ -1179,7 +1179,7 @@ export const FormManagePage: React.FC = () => {
                       key={w.kind}
                       type="button"
                       onClick={() => addWidget(w.kind)}
-                      className="ehs-card-hover flex items-center gap-2.5 rounded-lg border border-[#ebeef5] bg-[#fafbfc] px-2.5 py-1.5 text-left transition hover:border-[var(--brand-primary)] hover:bg-[var(--brand-primary-soft)]"
+                      className="tian-card-hover flex items-center gap-2.5 rounded-lg border border-[#ebeef5] bg-[#fafbfc] px-2.5 py-1.5 text-left transition hover:border-[var(--brand-primary)] hover:bg-[var(--brand-primary-soft)]"
                     >
                       <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-white text-[var(--brand-primary)] shadow-sm">
                         <Icon className="h-3.5 w-3.5" />
@@ -1223,7 +1223,7 @@ export const FormManagePage: React.FC = () => {
                         >
                           <div className="mb-1 flex items-center justify-between gap-1">
                             <div className="flex flex-wrap items-center gap-1">
-                              <span className={`text-xs font-medium text-black/82 ${f.required ? 'ehs-required' : ''}`}>
+                              <span className={`text-xs font-medium text-black/82 ${f.required ? 'tian-required' : ''}`}>
                                 {f.title}
                               </span>
                               {f.linkage?.sourceKey && <StatusTag tone="purple">联动</StatusTag>}
@@ -1264,11 +1264,11 @@ export const FormManagePage: React.FC = () => {
               ) : (
                 <div className="space-y-3 text-xs">
                   <div>
-                    <label className="ehs-required mb-1 block text-black/65">字段标题</label>
+                    <label className="tian-required mb-1 block text-black/65">字段标题</label>
                     <input className="ant-input h-8 w-full px-2" value={selectedField.title} onChange={(e) => updateSelectedField({ title: e.target.value })} />
                   </div>
                   <div>
-                    <label className="ehs-required mb-1 block text-black/65">字段标识</label>
+                    <label className="tian-required mb-1 block text-black/65">字段标识</label>
                     <input className="ant-input h-8 w-full px-2 font-mono" value={selectedField.key} onChange={(e) => updateSelectedField({ key: e.target.value.replace(/\s+/g, '_') })} />
                   </div>
                   <div className="grid grid-cols-2 gap-2">
@@ -1456,7 +1456,7 @@ export const FormManagePage: React.FC = () => {
         {previewDef && (
           <div className="space-y-3">
             <div>
-              <label className="ehs-required mb-1 block text-xs font-medium text-black/75">单据标题</label>
+              <label className="tian-required mb-1 block text-xs font-medium text-black/75">单据标题</label>
               <input className="ant-input h-8.5 w-full px-2.5" value={submitTitle} onChange={(e) => setSubmitTitle(e.target.value)} />
             </div>
             <FormilySchemaRenderer def={previewDef} onSubmit={handleSubmitFormRecord} submitLabel="校验并提交单据" />

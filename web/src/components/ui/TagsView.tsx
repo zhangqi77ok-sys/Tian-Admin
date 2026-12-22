@@ -84,7 +84,7 @@ export const TagsView: React.FC = () => {
         {menuOpen && (
           <div
             onMouseLeave={() => setMenuOpen(false)}
-            className="ehs-pop-in absolute right-0 z-30 mt-1 w-32 rounded-[6px] border border-[#f0f0f0] bg-white py-1 text-[12px] shadow-lg"
+            className="tian-pop-in absolute right-0 z-30 mt-1 w-32 rounded-[6px] border border-[#f0f0f0] bg-white py-1 text-[12px] shadow-lg"
           >
             <button
               type="button"

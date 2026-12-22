@@ -5,11 +5,11 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from ehs_auth_sdk.contracts import DataScopeType, RiskTier
-from ehs_auth_sdk.token import encrypt_field
 from fastapi import FastAPI
 from sqlalchemy import inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from tian_auth_sdk.contracts import DataScopeType, RiskTier
+from tian_auth_sdk.token import encrypt_field
 
 from iam_service.api.deps import IAMContainer
 from iam_service.models.governance import EnforcementMode, SoDRule, SoDRuleType
@@ -118,7 +118,7 @@ async def _ensure_platform_super_admin(
                 username=SUPER_ADMIN_USERNAME,
                 display_name="平台超级管理员",
                 password=SUPER_ADMIN_PASSWORD,
-                email="admin@ehs-platform.example",
+                email="admin@tian-admin.example",
                 is_super_admin=True,
                 abac_certs={
                     "safety_officer": {
@@ -464,7 +464,7 @@ async def _apply_generic_branding_updates(session: AsyncSession) -> None:
     """Idempotently apply generic base-platform labels & menu visibility on existing DBs."""
     # Remove EHS vertical directory/menus/buttons cleanly on existing DBs & rename org -> 部门管理
     menus = list((await session.execute(select(Menu))).scalars().all())
-    ehs_menu_ids: set[str] = {
+    tian_menu_ids: set[str] = {
         m.id
         for m in menus
         if m.route_key in ("ehs_dir", "hazards", "hitl")
@@ -475,19 +475,19 @@ async def _apply_generic_branding_updates(session: AsyncSession) -> None:
     while changed:
         changed = False
         for m in menus:
-            if m.parent_id in ehs_menu_ids and m.id not in ehs_menu_ids:
-                ehs_menu_ids.add(m.id)
+            if m.parent_id in tian_menu_ids and m.id not in tian_menu_ids:
+                tian_menu_ids.add(m.id)
                 changed = True
-    if ehs_menu_ids:
+    if tian_menu_ids:
         from sqlalchemy import delete as sa_delete
 
         from iam_service.models.menu import RoleMenu, TenantMenu
 
-        await session.execute(sa_delete(RoleMenu).where(RoleMenu.menu_id.in_(ehs_menu_ids)))
-        await session.execute(sa_delete(TenantMenu).where(TenantMenu.menu_id.in_(ehs_menu_ids)))
-        await session.execute(sa_delete(Menu).where(Menu.id.in_(ehs_menu_ids)))
+        await session.execute(sa_delete(RoleMenu).where(RoleMenu.menu_id.in_(tian_menu_ids)))
+        await session.execute(sa_delete(TenantMenu).where(TenantMenu.menu_id.in_(tian_menu_ids)))
+        await session.execute(sa_delete(Menu).where(Menu.id.in_(tian_menu_ids)))
     for m in menus:
-        if m.id not in ehs_menu_ids and m.route_key == "org" and m.title != "部门管理":
+        if m.id not in tian_menu_ids and m.route_key == "org" and m.title != "部门管理":
             m.title = "部门管理"
 
     # Remove EHS-specific dictionaries from existing DBs

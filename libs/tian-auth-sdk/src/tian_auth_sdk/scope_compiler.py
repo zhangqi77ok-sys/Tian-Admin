@@ -7,8 +7,8 @@ from typing import Any
 
 from sqlalchemy import ColumnElement, false, or_
 
-from ehs_auth_sdk.context import TenantContext
-from ehs_auth_sdk.contracts import (
+from tian_auth_sdk.context import TenantContext
+from tian_auth_sdk.contracts import (
     DataScopeType,
     FieldVisibility,
     ModuleDataScope,

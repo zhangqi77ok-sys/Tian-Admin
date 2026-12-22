@@ -5,17 +5,17 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from ehs_auth_sdk.contracts import (
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from tian_auth_sdk.contracts import (
     CompiledAuthzSnapshot,
     DataScopeType,
     FieldVisibility,
     ModuleDataScope,
     most_restrictive_visibility,
 )
-from ehs_auth_sdk.pep import AuthzDeniedError
-from ehs_auth_sdk.telemetry import SpanKind, TraceExporter, start_span
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from tian_auth_sdk.pep import AuthzDeniedError
+from tian_auth_sdk.telemetry import SpanKind, TraceExporter, start_span
 
 from iam_service.exceptions import (
     ConflictError,

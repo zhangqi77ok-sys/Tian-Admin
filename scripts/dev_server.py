@@ -21,9 +21,9 @@ from pathlib import Path
 from typing import Any
 
 import uvicorn
-from ehs_auth_sdk.events import InMemoryEventBus
-from ehs_auth_sdk.telemetry import InMemoryTraceStore, set_global_trace_exporter
 from fastapi import FastAPI
+from tian_auth_sdk.events import InMemoryEventBus
+from tian_auth_sdk.telemetry import InMemoryTraceStore, set_global_trace_exporter
 
 
 @dataclass
@@ -57,7 +57,7 @@ async def build_dev_runtime(*, in_memory: bool = False) -> DevRuntime:
 
     iam_db_url = os.getenv("IAM_DATABASE_URL", _default_sqlite_url(in_memory=in_memory))
     settings = IAMSettings(database_url=iam_db_url)
-    internal_secret = os.getenv("EHS_INTERNAL_SECRET", settings.internal_context_secret)
+    internal_secret = os.getenv("TIAN_INTERNAL_SECRET", settings.internal_context_secret)
     if internal_secret != settings.internal_context_secret:
         settings = IAMSettings(
             database_url=iam_db_url,

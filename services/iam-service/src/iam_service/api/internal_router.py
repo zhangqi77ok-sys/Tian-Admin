@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from ehs_auth_sdk.contracts import CompiledAuthzSnapshot
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
+from tian_auth_sdk.contracts import CompiledAuthzSnapshot
 
 from iam_service.api.deps import IAMContainer, get_container, get_session
 

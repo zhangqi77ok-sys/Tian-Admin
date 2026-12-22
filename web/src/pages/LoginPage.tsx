@@ -121,7 +121,7 @@ export const LoginPage: React.FC = () => {
             <form onSubmit={handleSubmit} className="space-y-4">
               <div>
                 <label
-                  className="ehs-required mb-1.5 block text-[13px] font-medium text-black/80"
+                  className="tian-required mb-1.5 block text-[13px] font-medium text-black/80"
                   htmlFor="lp-user"
                 >
                   用户名
@@ -144,7 +144,7 @@ export const LoginPage: React.FC = () => {
 
               <div>
                 <label
-                  className="ehs-required mb-1.5 block text-[13px] font-medium text-black/80"
+                  className="tian-required mb-1.5 block text-[13px] font-medium text-black/80"
                   htmlFor="lp-pass"
                 >
                   密码

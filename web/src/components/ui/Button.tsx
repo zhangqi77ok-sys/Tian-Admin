@@ -87,7 +87,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
         className={[
           'inline-flex shrink-0 cursor-pointer items-center justify-center whitespace-nowrap font-medium',
           'transition-all duration-150 ease-out select-none',
-          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ehs-primary)]/30',
+          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tian-primary)]/30',
           'active:scale-[0.97] active:translate-y-[0.5px]',
           'disabled:cursor-not-allowed disabled:opacity-50 disabled:shadow-none disabled:active:scale-100 disabled:active:translate-y-0',
           isLink ? LINK_SIZE_CLASSES[size] : SIZE_CLASSES[size],

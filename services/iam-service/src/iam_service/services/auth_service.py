@@ -7,15 +7,17 @@ from datetime import datetime, timedelta
 from typing import Protocol, runtime_checkable
 
 import jwt
-from ehs_auth_sdk.context import ActorType, TenantContext
-from ehs_auth_sdk.sharding import generate_uuid7
-from ehs_auth_sdk.telemetry import (
+from sqlalchemy import desc, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from tian_auth_sdk.context import ActorType, TenantContext
+from tian_auth_sdk.sharding import generate_uuid7
+from tian_auth_sdk.telemetry import (
     SpanKind,
     TraceExporter,
     get_current_trace_id,
     start_span,
 )
-from ehs_auth_sdk.token import (
+from tian_auth_sdk.token import (
     TokenConfig,
     blind_index_hmac,
     create_access_token,
@@ -24,8 +26,6 @@ from ehs_auth_sdk.token import (
     sign_internal_context,
     verify_access_token,
 )
-from sqlalchemy import desc, select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from iam_service.config import IAMSettings
 from iam_service.exceptions import (

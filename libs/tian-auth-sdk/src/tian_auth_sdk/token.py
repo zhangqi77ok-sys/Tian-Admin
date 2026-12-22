@@ -15,7 +15,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from pydantic import BaseModel
 
-from ehs_auth_sdk.context import TenantContext
+from tian_auth_sdk.context import TenantContext
 
 
 class TokenError(ValueError):

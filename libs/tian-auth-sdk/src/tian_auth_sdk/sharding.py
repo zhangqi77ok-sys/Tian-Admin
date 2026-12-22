@@ -14,8 +14,8 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.pool import StaticPool
 
-from ehs_auth_sdk.context import get_tenant_context
-from ehs_auth_sdk.rls import attach_pg_rls_listener
+from tian_auth_sdk.context import get_tenant_context
+from tian_auth_sdk.rls import attach_pg_rls_listener
 
 
 class MissingShardKeyError(RuntimeError):

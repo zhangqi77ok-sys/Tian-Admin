@@ -420,7 +420,7 @@ export const MenuManagePage: React.FC = () => {
               </select>
             </div>
             <div>
-              <label className="ehs-required mb-1 block font-medium text-black/80" htmlFor="m-tp">
+              <label className="tian-required mb-1 block font-medium text-black/80" htmlFor="m-tp">
                 节点类型
               </label>
               <select
@@ -438,7 +438,7 @@ export const MenuManagePage: React.FC = () => {
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="ehs-required mb-1 block font-medium text-black/80" htmlFor="m-title">
+              <label className="tian-required mb-1 block font-medium text-black/80" htmlFor="m-title">
                 菜单标题
               </label>
               <input
@@ -467,7 +467,7 @@ export const MenuManagePage: React.FC = () => {
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label
-                className={`${mType === 'MENU' ? 'ehs-required ' : ''}mb-1 block font-medium text-black/80`}
+                className={`${mType === 'MENU' ? 'tian-required ' : ''}mb-1 block font-medium text-black/80`}
                 htmlFor="m-rk"
               >
                 路由 Key (前端映射)

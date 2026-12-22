@@ -5,13 +5,13 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
-from ehs_auth_sdk.context import TenantContext, tenant_context_scope
-from ehs_auth_sdk.events import EventBus, InMemoryEventBus
-from ehs_auth_sdk.pep import INTERNAL_CONTEXT_HEADER
-from ehs_auth_sdk.telemetry import InMemoryTraceStore
-from ehs_auth_sdk.token import verify_internal_context
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
+from tian_auth_sdk.context import TenantContext, tenant_context_scope
+from tian_auth_sdk.events import EventBus, InMemoryEventBus
+from tian_auth_sdk.pep import INTERNAL_CONTEXT_HEADER
+from tian_auth_sdk.telemetry import InMemoryTraceStore
+from tian_auth_sdk.token import verify_internal_context
 
 from iam_service.config import IAMSettings
 from iam_service.database import IAMDatabase

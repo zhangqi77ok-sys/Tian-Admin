@@ -11,7 +11,7 @@ from weakref import WeakSet
 from sqlalchemy import event, text
 from sqlalchemy.engine import Connection, Engine
 
-from ehs_auth_sdk.context import SecurityContextMissingError, require_tenant_context
+from tian_auth_sdk.context import SecurityContextMissingError, require_tenant_context
 
 _system_bypass_var: ContextVar[bool] = ContextVar("ehs_rls_system_bypass", default=False)
 _attached_engines: WeakSet[Engine] = WeakSet()

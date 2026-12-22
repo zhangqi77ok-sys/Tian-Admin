@@ -34,10 +34,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ehs_auth_sdk.events import InMemoryEventBus
-from ehs_auth_sdk.sharding import AsyncShardRouter
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from tian_auth_sdk.events import InMemoryEventBus
+from tian_auth_sdk.sharding import AsyncShardRouter
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 IAM_SERVICE_DIR = REPO_ROOT / "services" / "iam-service"
@@ -49,7 +49,7 @@ DEFAULT_SHARD_URLS = {
     "shard_02": "postgresql+asyncpg://ehs:ehs_dev_password@localhost:5432/ehs_shard_02",
 }
 
-logger = logging.getLogger("ehs.migrate_all")
+logger = logging.getLogger("tian.migrate_all")
 
 
 @dataclass
@@ -353,7 +353,7 @@ async def run_demo_seed(iam_url: str, shard_urls: dict[str, str]) -> dict[str, A
     from iam_service.config import IAMSettings
     from iam_service.main import create_app as create_iam_app
 
-    internal_secret = os.getenv("INTERNAL_AUTH_SECRET") or os.getenv("EHS_INTERNAL_SECRET")
+    internal_secret = os.getenv("INTERNAL_AUTH_SECRET") or os.getenv("TIAN_INTERNAL_SECRET")
     jwt_secret = os.getenv("JWT_SECRET")
 
     settings_kwargs: dict[str, Any] = {"database_url": iam_url}
@@ -416,7 +416,7 @@ async def run_migrations(
         logger.info(
             "[DRY-RUN] IAM target: %s (lock=%d)",
             _mask_url(resolved_iam_url),
-            advisory_lock_key("ehs:migrate:iam-service"),
+            advisory_lock_key("tian:migrate:iam-service"),
         )
         for sk, surl in resolved_shards.items():
             logger.info(

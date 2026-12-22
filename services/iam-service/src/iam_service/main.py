@@ -6,8 +6,12 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from ehs_auth_sdk.events import EventBus, InMemoryEventBus
-from ehs_auth_sdk.telemetry import (
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy.ext.asyncio import AsyncEngine
+from tian_auth_sdk.events import EventBus, InMemoryEventBus
+from tian_auth_sdk.telemetry import (
     SPAN_ID_HEADER,
     TRACE_ID_HEADER,
     TRACEPARENT_HEADER,
@@ -15,10 +19,6 @@ from ehs_auth_sdk.telemetry import (
     TracingMiddleware,
     attach_sql_tracing,
 )
-from fastapi import FastAPI, Request
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
-from sqlalchemy.ext.asyncio import AsyncEngine
 
 from iam_service.api import (
     audit_router,
@@ -110,7 +110,7 @@ def create_app(
                 await db.dispose()
 
     app = FastAPI(
-        title="EHS IAM Control-Plane Microservice",
+        title="Tian IAM Control-Plane Microservice",
         version="0.1.0",
         lifespan=lifespan,
     )

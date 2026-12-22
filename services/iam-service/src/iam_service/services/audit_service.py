@@ -7,9 +7,9 @@ import json
 from datetime import datetime
 from typing import Any
 
-from ehs_auth_sdk.telemetry import get_current_trace_id
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from tian_auth_sdk.telemetry import get_current_trace_id
 
 from iam_service.models.audit import AuditLog
 from iam_service.schemas.audit import AuditChainVerifyResponse

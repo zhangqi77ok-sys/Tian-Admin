@@ -430,7 +430,7 @@ export const QualificationManagePage: React.FC = () => {
       >
           <form onSubmit={handleSave} className="space-y-3.5 text-xs">
             <div>
-              <label className="ehs-required mb-1 block font-medium text-black/75">所属用户</label>
+              <label className="tian-required mb-1 block font-medium text-black/75">所属用户</label>
               <select
                 required
                 className="ant-input h-9 w-full px-2.5 text-xs"
@@ -446,7 +446,7 @@ export const QualificationManagePage: React.FC = () => {
               </select>
             </div>
             <div>
-              <label className="ehs-required mb-1 block font-medium text-black/75">资质编码</label>
+              <label className="tian-required mb-1 block font-medium text-black/75">资质编码</label>
               <input
                 required
                 list="qual-key-presets"
@@ -489,7 +489,7 @@ export const QualificationManagePage: React.FC = () => {
               </div>
             </div>
             <div>
-              <label className="ehs-required mb-1 block font-medium text-black/75">有效期至</label>
+              <label className="tian-required mb-1 block font-medium text-black/75">有效期至</label>
               <input
                 required
                 type="date"

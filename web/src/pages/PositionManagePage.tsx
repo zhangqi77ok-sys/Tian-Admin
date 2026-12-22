@@ -286,7 +286,7 @@ export const PositionManagePage: React.FC = () => {
         <form onSubmit={handleSave} className="space-y-3.5 text-[13px]">
           {!editing && (
             <div>
-              <label className="ehs-required mb-1 block font-medium text-black/80" htmlFor="p-ten">
+              <label className="tian-required mb-1 block font-medium text-black/80" htmlFor="p-ten">
                 所属单位
               </label>
               <select
@@ -307,7 +307,7 @@ export const PositionManagePage: React.FC = () => {
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="ehs-required mb-1 block font-medium text-black/80" htmlFor="p-code">
+              <label className="tian-required mb-1 block font-medium text-black/80" htmlFor="p-code">
                 岗位编码
               </label>
               <input
@@ -321,7 +321,7 @@ export const PositionManagePage: React.FC = () => {
               />
             </div>
             <div>
-              <label className="ehs-required mb-1 block font-medium text-black/80" htmlFor="p-name">
+              <label className="tian-required mb-1 block font-medium text-black/80" htmlFor="p-name">
                 岗位名称
               </label>
               <input

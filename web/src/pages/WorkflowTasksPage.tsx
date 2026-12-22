@@ -209,7 +209,7 @@ export const WorkflowTasksPage: React.FC = () => {
             审批节点：<strong>{actionTask?.task.node_name}</strong>（{actionTask?.task.instance_title}）
           </div>
           <div>
-            <label className="ehs-required mb-1 block text-xs font-medium text-black/75">处理意见</label>
+            <label className="tian-required mb-1 block text-xs font-medium text-black/75">处理意见</label>
             <textarea rows={3} className="ant-input w-full" required value={comment} onChange={(e) => setComment(e.target.value)} placeholder="请填写审批意见" />
           </div>
           <div className="flex justify-end gap-2 pt-2">

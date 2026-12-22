@@ -473,7 +473,7 @@ export const WorkflowManagePage: React.FC = () => {
                 onClick={() => selectDefinition(d)}
                 className={`rounded-lg border px-2.5 py-2 text-left transition ${
                   selectedDef?.id === d.id
-                    ? 'border-[var(--ehs-primary)] bg-[var(--ehs-primary-soft)] shadow-sm'
+                    ? 'border-[var(--tian-primary)] bg-[var(--tian-primary-soft)] shadow-sm'
                     : 'border-[#eef0f4] hover:border-black/20 hover:bg-[#fafbfc]'
                 }`}
               >
@@ -540,7 +540,7 @@ export const WorkflowManagePage: React.FC = () => {
           {activeNode ? (
             <div className="space-y-3">
               <div>
-                <label className="ehs-required mb-1 block text-xs text-black/65">节点名称</label>
+                <label className="tian-required mb-1 block text-xs text-black/65">节点名称</label>
                 <input
                   className="ant-input w-full text-xs"
                   value={String(activeNode.data?.label ?? '')}
@@ -722,11 +722,11 @@ export const WorkflowManagePage: React.FC = () => {
       <ModalDialog open={createOpen} title="新增流程定义" onClose={() => setCreateOpen(false)}>
         <form className="space-y-3" onSubmit={handleCreateDef}>
           <div>
-            <label className="ehs-required mb-1 block text-xs font-medium text-black/75">流程编码</label>
+            <label className="tian-required mb-1 block text-xs font-medium text-black/75">流程编码</label>
             <input className="ant-input w-full font-mono" required value={newKey} onChange={(e) => setNewKey(e.target.value)} placeholder="如 purchase_approval" />
           </div>
           <div>
-            <label className="ehs-required mb-1 block text-xs font-medium text-black/75">流程名称</label>
+            <label className="tian-required mb-1 block text-xs font-medium text-black/75">流程名称</label>
             <input className="ant-input w-full" required value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="如 采购审批流程" />
           </div>
           <div className="flex justify-end gap-2 pt-2">
@@ -739,7 +739,7 @@ export const WorkflowManagePage: React.FC = () => {
       <ModalDialog open={startOpen} title={`发起流程实例：${selectedDef?.name ?? ''}`} onClose={() => setStartOpen(false)}>
         <form className="space-y-3" onSubmit={handleStartInstance}>
           <div>
-            <label className="ehs-required mb-1 block text-xs font-medium text-black/75">审批标题</label>
+            <label className="tian-required mb-1 block text-xs font-medium text-black/75">审批标题</label>
             <input className="ant-input w-full" required value={startTitle} onChange={(e) => setStartTitle(e.target.value)} />
           </div>
           <div>

@@ -512,7 +512,7 @@ export const DictManagePage: React.FC = () => {
       >
         <form onSubmit={handleSaveType} className="space-y-3.5 text-[13px]">
           <div>
-            <label className="ehs-required mb-1 block font-medium text-black/80" htmlFor="dt-code">
+            <label className="tian-required mb-1 block font-medium text-black/80" htmlFor="dt-code">
               字典编码
             </label>
             <input
@@ -526,7 +526,7 @@ export const DictManagePage: React.FC = () => {
             />
           </div>
           <div>
-            <label className="ehs-required mb-1 block font-medium text-black/80" htmlFor="dt-name">
+            <label className="tian-required mb-1 block font-medium text-black/80" htmlFor="dt-name">
               字典名称
             </label>
             <input
@@ -603,7 +603,7 @@ export const DictManagePage: React.FC = () => {
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="ehs-required mb-1 block font-medium text-black/80" htmlFor="di-lbl">
+              <label className="tian-required mb-1 block font-medium text-black/80" htmlFor="di-lbl">
                 中文显示标签
               </label>
               <input
@@ -617,7 +617,7 @@ export const DictManagePage: React.FC = () => {
               />
             </div>
             <div>
-              <label className="ehs-required mb-1 block font-medium text-black/80" htmlFor="di-val">
+              <label className="tian-required mb-1 block font-medium text-black/80" htmlFor="di-val">
                 字典键值 (Value)
               </label>
               <input

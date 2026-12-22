@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from ehs_auth_sdk.context import TenantContext
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
+from tian_auth_sdk.context import TenantContext
 
 from iam_service.api.deps import (
     IAMContainer,

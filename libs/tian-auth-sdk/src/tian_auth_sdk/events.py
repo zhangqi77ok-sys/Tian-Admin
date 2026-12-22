@@ -9,8 +9,8 @@ from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, Field
 
-from ehs_auth_sdk.sharding import generate_uuid7
-from ehs_auth_sdk.telemetry import (
+from tian_auth_sdk.sharding import generate_uuid7
+from tian_auth_sdk.telemetry import (
     SpanKind,
     get_current_span_id,
     get_current_trace_id,
@@ -125,7 +125,7 @@ class NatsEventBus:
         except ImportError as exc:
             raise RuntimeError(
                 "NatsEventBus requires optional dependency 'nats-py'. "
-                "Install with: pip install 'ehs-auth-sdk[nats]'"
+                "Install with: pip install 'tian-auth-sdk[nats]'"
             ) from exc
 
         self._nc = await nats.connect(servers=self._servers)

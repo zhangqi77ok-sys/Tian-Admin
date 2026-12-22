@@ -188,7 +188,7 @@ export function ProTable<T>({
               {densityOpen && (
                 <div
                   onMouseLeave={() => setDensityOpen(false)}
-                  className="ehs-pop-in absolute right-0 z-30 mt-1 w-28 rounded-[6px] border border-[#f0f0f0] bg-white py-1 shadow-lg"
+                  className="tian-pop-in absolute right-0 z-30 mt-1 w-28 rounded-[6px] border border-[#f0f0f0] bg-white py-1 shadow-lg"
                 >
                   {(
                     [

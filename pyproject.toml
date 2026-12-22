@@ -8,7 +8,7 @@ dependencies = []
 
 [dependency-groups]
 dev = [
-    "ehs-auth-sdk",
+    "tian-auth-sdk",
     "iam-service",
     "pytest>=8.3.0",
     "pytest-asyncio>=0.24.0",
@@ -23,12 +23,12 @@ package = false
 
 [tool.uv.workspace]
 members = [
-    "libs/ehs-auth-sdk",
+    "libs/tian-auth-sdk",
     "services/iam-service",
 ]
 
 [tool.uv.sources]
-ehs-auth-sdk = { workspace = true }
+tian-auth-sdk = { workspace = true }
 iam-service = { workspace = true }
 
 [tool.pytest.ini_options]

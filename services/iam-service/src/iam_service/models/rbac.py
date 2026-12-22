@@ -6,7 +6,6 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from ehs_auth_sdk.contracts import DataScopeType, RiskTier
 from sqlalchemy import (
     Boolean,
     DateTime,
@@ -17,6 +16,7 @@ from sqlalchemy import (
     UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column
+from tian_auth_sdk.contracts import DataScopeType, RiskTier
 
 from iam_service.models.base import IAMBase, PortableJSON, TimestampMixin, new_id, utc_now
 

@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from ehs_auth_sdk.sharding import generate_uuid7
 from sqlalchemy import JSON, DateTime
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from tian_auth_sdk.sharding import generate_uuid7
 
 
 def new_id() -> str:

@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from ehs_auth_sdk.context import ActorType, TenantContext
-from ehs_auth_sdk.contracts import CompiledAuthzSnapshot, DataScopeType
-from ehs_auth_sdk.telemetry import get_current_trace_id
-from ehs_auth_sdk.token import sign_internal_context
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
+from tian_auth_sdk.context import ActorType, TenantContext
+from tian_auth_sdk.contracts import CompiledAuthzSnapshot, DataScopeType
+from tian_auth_sdk.telemetry import get_current_trace_id
+from tian_auth_sdk.token import sign_internal_context
 
 from iam_service.api.deps import (
     IAMContainer,

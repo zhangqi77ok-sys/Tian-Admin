@@ -814,7 +814,7 @@ export const TenantsOrgPage: React.FC<TenantsOrgPageProps> = ({ mode = 'tenants'
         <form onSubmit={handleCreateTenant} className="space-y-4 text-[13px]">
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="ehs-required mb-1 block font-medium text-black/80" htmlFor="t-name">
+              <label className="tian-required mb-1 block font-medium text-black/80" htmlFor="t-name">
                 单位名称
               </label>
               <input
@@ -828,7 +828,7 @@ export const TenantsOrgPage: React.FC<TenantsOrgPageProps> = ({ mode = 'tenants'
               />
             </div>
             <div>
-              <label className="ehs-required mb-1 block font-medium text-black/80" htmlFor="t-code">
+              <label className="tian-required mb-1 block font-medium text-black/80" htmlFor="t-code">
                 单位编码
               </label>
               <input
@@ -861,7 +861,7 @@ export const TenantsOrgPage: React.FC<TenantsOrgPageProps> = ({ mode = 'tenants'
               </select>
             </div>
             <div>
-              <label className="ehs-required mb-1 block font-medium text-black/80" htmlFor="t-type">
+              <label className="tian-required mb-1 block font-medium text-black/80" htmlFor="t-type">
                 单位类型
               </label>
               <select
@@ -879,7 +879,7 @@ export const TenantsOrgPage: React.FC<TenantsOrgPageProps> = ({ mode = 'tenants'
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="ehs-required mb-1 block font-medium text-black/80" htmlFor="t-iso">
+              <label className="tian-required mb-1 block font-medium text-black/80" htmlFor="t-iso">
                 隔离方式
               </label>
               <select
@@ -983,7 +983,7 @@ export const TenantsOrgPage: React.FC<TenantsOrgPageProps> = ({ mode = 'tenants'
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="ehs-required mb-1 block font-medium text-black/80" htmlFor="dp-name">
+              <label className="tian-required mb-1 block font-medium text-black/80" htmlFor="dp-name">
                 部门名称
               </label>
               <input
@@ -997,7 +997,7 @@ export const TenantsOrgPage: React.FC<TenantsOrgPageProps> = ({ mode = 'tenants'
               />
             </div>
             <div>
-              <label className="ehs-required mb-1 block font-medium text-black/80" htmlFor="dp-code">
+              <label className="tian-required mb-1 block font-medium text-black/80" htmlFor="dp-code">
                 部门编码
               </label>
               <input

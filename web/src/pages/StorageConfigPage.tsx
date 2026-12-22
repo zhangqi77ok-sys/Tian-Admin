@@ -389,7 +389,7 @@ export const StorageConfigPage: React.FC = () => {
         <form onSubmit={handleSave} className="space-y-3 text-xs">
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="ehs-required mb-1 block font-medium text-black/75">渠道编码</label>
+              <label className="tian-required mb-1 block font-medium text-black/75">渠道编码</label>
               <input
                 required
                 className="ant-input h-9 w-full px-2.5 font-mono text-xs"
@@ -400,7 +400,7 @@ export const StorageConfigPage: React.FC = () => {
               />
             </div>
             <div>
-              <label className="ehs-required mb-1 block font-medium text-black/75">渠道名称</label>
+              <label className="tian-required mb-1 block font-medium text-black/75">渠道名称</label>
               <input
                 required
                 className="ant-input h-9 w-full px-2.5 text-xs"
@@ -413,7 +413,7 @@ export const StorageConfigPage: React.FC = () => {
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="ehs-required mb-1 block font-medium text-black/75">存储类型</label>
+              <label className="tian-required mb-1 block font-medium text-black/75">存储类型</label>
               <select
                 className="ant-input h-9 w-full px-2.5 text-xs"
                 value={providerType}
@@ -447,7 +447,7 @@ export const StorageConfigPage: React.FC = () => {
             <>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="ehs-required mb-1 block font-medium text-black/75">Endpoint</label>
+                  <label className="tian-required mb-1 block font-medium text-black/75">Endpoint</label>
                   <input
                     required
                     className="ant-input h-9 w-full px-2.5 font-mono text-xs"
@@ -457,7 +457,7 @@ export const StorageConfigPage: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="ehs-required mb-1 block font-medium text-black/75">Bucket</label>
+                  <label className="tian-required mb-1 block font-medium text-black/75">Bucket</label>
                   <input
                     required
                     className="ant-input h-9 w-full px-2.5 font-mono text-xs"

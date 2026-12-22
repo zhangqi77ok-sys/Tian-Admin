@@ -1,4 +1,4 @@
-"""Initial EHS IAM Control-Plane PostgreSQL 16 Schema (ltree, GiST indexes, hash-chain audit log).
+"""Initial Tian IAM Control-Plane PostgreSQL 16 Schema (ltree, GiST indexes, hash-chain audit log).
 
 Revision ID: 20260401_0001
 Revises: None

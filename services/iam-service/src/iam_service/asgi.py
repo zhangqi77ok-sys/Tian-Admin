@@ -22,7 +22,7 @@ def create_production_app() -> FastAPI:
 
     Supported environment variables:
       - IAM_DATABASE_URL: PostgreSQL asyncpg URL (defaults to in-memory SQLite for local fallback)
-      - INTERNAL_AUTH_SECRET (fallback: EHS_INTERNAL_SECRET, IAM_INTERNAL_CONTEXT_SECRET)
+      - INTERNAL_AUTH_SECRET (fallback: TIAN_INTERNAL_SECRET, IAM_INTERNAL_CONTEXT_SECRET)
       - JWT_SECRET (fallback: IAM_JWT_SECRET)
       - CORS_ORIGINS: comma-separated allowed browser origins
     """
@@ -34,7 +34,7 @@ def create_production_app() -> FastAPI:
     base_settings = IAMSettings()
     internal_secret = (
         os.getenv("INTERNAL_AUTH_SECRET")
-        or os.getenv("EHS_INTERNAL_SECRET")
+        or os.getenv("TIAN_INTERNAL_SECRET")
         or os.getenv("IAM_INTERNAL_CONTEXT_SECRET")
         or base_settings.internal_context_secret
     )

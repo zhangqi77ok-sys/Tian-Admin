@@ -1290,7 +1290,7 @@ export const GovernanceSimulatorPage: React.FC<GovernanceSimulatorPageProps> = (
           <form onSubmit={handleSaveUser} className="space-y-3.5 text-[13px]">
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="ehs-required mb-1 block font-medium text-black/80" htmlFor="u-un">
+                <label className="tian-required mb-1 block font-medium text-black/80" htmlFor="u-un">
                   用户名（全局唯一）
                 </label>
                 <input
@@ -1303,7 +1303,7 @@ export const GovernanceSimulatorPage: React.FC<GovernanceSimulatorPageProps> = (
                 />
               </div>
               <div>
-                <label className="ehs-required mb-1 block font-medium text-black/80" htmlFor="u-dn">
+                <label className="tian-required mb-1 block font-medium text-black/80" htmlFor="u-dn">
                   姓名
                 </label>
                 <input
@@ -1319,7 +1319,7 @@ export const GovernanceSimulatorPage: React.FC<GovernanceSimulatorPageProps> = (
 
             {!editingUser && (
               <div>
-                <label className="ehs-required mb-1 block font-medium text-black/80" htmlFor="u-pw">
+                <label className="tian-required mb-1 block font-medium text-black/80" htmlFor="u-pw">
                   初始密码
                 </label>
                 <input
@@ -1336,7 +1336,7 @@ export const GovernanceSimulatorPage: React.FC<GovernanceSimulatorPageProps> = (
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="ehs-required mb-1 block font-medium text-black/80" htmlFor="u-ten">
+                <label className="tian-required mb-1 block font-medium text-black/80" htmlFor="u-ten">
                   所属单位
                 </label>
                 <select
@@ -1378,7 +1378,7 @@ export const GovernanceSimulatorPage: React.FC<GovernanceSimulatorPageProps> = (
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="ehs-required mb-1 block font-medium text-black/80" htmlFor="u-tp">
+                <label className="tian-required mb-1 block font-medium text-black/80" htmlFor="u-tp">
                   人员类型
                 </label>
                 <select
@@ -1493,7 +1493,7 @@ export const GovernanceSimulatorPage: React.FC<GovernanceSimulatorPageProps> = (
         >
           <form onSubmit={handleResetPassword} className="space-y-4 text-[13px]">
             <div>
-              <label className="ehs-required mb-1 block font-medium text-black/80" htmlFor="rp-pw">
+              <label className="tian-required mb-1 block font-medium text-black/80" htmlFor="rp-pw">
                 新密码
               </label>
               <input
@@ -1695,7 +1695,7 @@ export const GovernanceSimulatorPage: React.FC<GovernanceSimulatorPageProps> = (
                 <code className="font-mono">{offboardTarget.username}</code>）。
               </div>
               <div>
-                <label className="ehs-required mb-1 block font-medium text-black/80" htmlFor="off-reason">
+                <label className="tian-required mb-1 block font-medium text-black/80" htmlFor="off-reason">
                   离职原因 / 审计备注
                 </label>
                 <input
@@ -1781,7 +1781,7 @@ export const GovernanceSimulatorPage: React.FC<GovernanceSimulatorPageProps> = (
           <form onSubmit={handleSaveRole} className="space-y-3.5 text-[13px]">
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="ehs-required mb-1 block font-medium text-black/80" htmlFor="r-name">
+                <label className="tian-required mb-1 block font-medium text-black/80" htmlFor="r-name">
                   角色名称
                 </label>
                 <input
@@ -1795,7 +1795,7 @@ export const GovernanceSimulatorPage: React.FC<GovernanceSimulatorPageProps> = (
                 />
               </div>
               <div>
-                <label className="ehs-required mb-1 block font-medium text-black/80" htmlFor="r-code">
+                <label className="tian-required mb-1 block font-medium text-black/80" htmlFor="r-code">
                   角色编码
                 </label>
                 <input
@@ -1811,7 +1811,7 @@ export const GovernanceSimulatorPage: React.FC<GovernanceSimulatorPageProps> = (
 
             {!editingRole && (
               <div>
-                <label className="ehs-required mb-1 block font-medium text-black/80" htmlFor="r-ten">
+                <label className="tian-required mb-1 block font-medium text-black/80" htmlFor="r-ten">
                   所属单位
                 </label>
                 <select
@@ -1832,7 +1832,7 @@ export const GovernanceSimulatorPage: React.FC<GovernanceSimulatorPageProps> = (
 
             <div className="grid grid-cols-3 gap-3">
               <div>
-                <label className="ehs-required mb-1 block font-medium text-black/80" htmlFor="r-scope">
+                <label className="tian-required mb-1 block font-medium text-black/80" htmlFor="r-scope">
                   数据可见范围
                 </label>
                 <select
@@ -2048,7 +2048,7 @@ export const GovernanceSimulatorPage: React.FC<GovernanceSimulatorPageProps> = (
           </div>
 
           <div>
-            <label className="ehs-required mb-1 block text-[13px] font-medium text-black/80" htmlFor="sim-user">
+            <label className="tian-required mb-1 block text-[13px] font-medium text-black/80" htmlFor="sim-user">
               选择人员
             </label>
             <select
@@ -2067,7 +2067,7 @@ export const GovernanceSimulatorPage: React.FC<GovernanceSimulatorPageProps> = (
           </div>
 
           <div>
-            <label className="ehs-required mb-1 block text-[13px] font-medium text-black/80" htmlFor="sim-tenant">
+            <label className="tian-required mb-1 block text-[13px] font-medium text-black/80" htmlFor="sim-tenant">
               目标单位
             </label>
             <select
@@ -2086,7 +2086,7 @@ export const GovernanceSimulatorPage: React.FC<GovernanceSimulatorPageProps> = (
           </div>
 
           <div>
-            <label className="ehs-required mb-1 block text-[13px] font-medium text-black/80" htmlFor="sim-perm">
+            <label className="tian-required mb-1 block text-[13px] font-medium text-black/80" htmlFor="sim-perm">
               检测操作权限
             </label>
             <select

@@ -170,7 +170,7 @@ export const DataDenyModal: React.FC<DataDenyModalProps> = ({
         >
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <div>
-              <label className="ehs-required mb-1 block text-xs font-medium text-black/75">
+              <label className="tian-required mb-1 block text-xs font-medium text-black/75">
                 限制类型
               </label>
               <select
@@ -198,7 +198,7 @@ export const DataDenyModal: React.FC<DataDenyModalProps> = ({
 
           {ruleType === 'ROW_SCOPE' && (
             <div>
-              <label className="ehs-required mb-1 block text-xs font-medium text-black/75">
+              <label className="tian-required mb-1 block text-xs font-medium text-black/75">
                 勾选禁止查看的单位
               </label>
               <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto rounded border border-[#e5e7eb] bg-white p-2">
@@ -230,7 +230,7 @@ export const DataDenyModal: React.FC<DataDenyModalProps> = ({
           {ruleType === 'FIELD' && (
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div>
-                <label className="ehs-required mb-1 block text-xs font-medium text-black/75">
+                <label className="tian-required mb-1 block text-xs font-medium text-black/75">
                   字段标识
                 </label>
                 <input
@@ -241,7 +241,7 @@ export const DataDenyModal: React.FC<DataDenyModalProps> = ({
                 />
               </div>
               <div>
-                <label className="ehs-required mb-1 block text-xs font-medium text-black/75">
+                <label className="tian-required mb-1 block text-xs font-medium text-black/75">
                   限制策略
                 </label>
                 <select
@@ -261,7 +261,7 @@ export const DataDenyModal: React.FC<DataDenyModalProps> = ({
 
           {ruleType === 'CONDITION' && (
             <div>
-              <label className="ehs-required mb-1 block text-xs font-medium text-black/75">
+              <label className="tian-required mb-1 block text-xs font-medium text-black/75">
                 排除条件表达式
               </label>
               <input

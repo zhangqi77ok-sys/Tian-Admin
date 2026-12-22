@@ -3,7 +3,7 @@ requires = ["hatchling>=1.25"]
 build-backend = "hatchling.build"
 
 [project]
-name = "ehs-auth-sdk"
+name = "tian-auth-sdk"
 version = "0.1.0"
 description = "Zero-trust multi-tenant authorization, sharding, RLS, and PEP SDK for EHS microservices"
 requires-python = ">=3.12"
@@ -20,4 +20,4 @@ nats = ["nats-py>=2.7.0"]
 postgres = ["asyncpg>=0.29.0"]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/ehs_auth_sdk"]
+packages = ["src/tian_auth_sdk"]

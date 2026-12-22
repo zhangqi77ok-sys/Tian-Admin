@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import httpx
 import pytest
-from ehs_auth_sdk.events import InMemoryEventBus
 from iam_service.config import IAMSettings
 from iam_service.main import create_app
 from iam_service.seed import (
@@ -13,6 +12,7 @@ from iam_service.seed import (
     SUPER_ADMIN_USERNAME,
     seed_demo_data,
 )
+from tian_auth_sdk.events import InMemoryEventBus
 
 
 def _make_settings() -> IAMSettings:

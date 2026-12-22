@@ -185,7 +185,7 @@ export const TopContextBar: React.FC = () => {
               className="ant-input h-8 w-44 pr-2.5 pl-8 text-[12.5px] transition-all focus:w-56"
             />
             {searchFocused && (
-              <div className="ehs-pop-in absolute right-0 z-40 mt-1 w-60 rounded-[6px] border border-[#f0f0f0] bg-white py-1 shadow-lg">
+              <div className="tian-pop-in absolute right-0 z-40 mt-1 w-60 rounded-[6px] border border-[#f0f0f0] bg-white py-1 shadow-lg">
                 {filteredMenu.length === 0 ? (
                   <div className="px-3 py-2 text-[12px] text-black/45">无匹配菜单项</div>
                 ) : (
@@ -264,7 +264,7 @@ export const TopContextBar: React.FC = () => {
             {userMenuOpen && (
               <>
                 <div className="fixed inset-0 z-30" onClick={() => setUserMenuOpen(false)} />
-                <div className="ehs-pop-in absolute right-0 z-40 mt-1.5 w-[310px] max-w-[92vw] overflow-hidden rounded-[8px] border border-[#e8e8e8] bg-white shadow-xl">
+                <div className="tian-pop-in absolute right-0 z-40 mt-1.5 w-[310px] max-w-[92vw] overflow-hidden rounded-[8px] border border-[#e8e8e8] bg-white shadow-xl">
                   {session && (
                     <div className="border-b border-[#f0f0f0] bg-[#fafafa] p-3.5">
                       <div className="flex items-center justify-between gap-2">
@@ -382,7 +382,7 @@ export const TopContextBar: React.FC = () => {
             </div>
           )}
           <div>
-            <label className="ehs-required mb-1 block font-medium text-black/80" htmlFor="cp-old">
+            <label className="tian-required mb-1 block font-medium text-black/80" htmlFor="cp-old">
               原密码
             </label>
             <input
@@ -396,7 +396,7 @@ export const TopContextBar: React.FC = () => {
             />
           </div>
           <div>
-            <label className="ehs-required mb-1 block font-medium text-black/80" htmlFor="cp-new">
+            <label className="tian-required mb-1 block font-medium text-black/80" htmlFor="cp-new">
               新密码
             </label>
             <input
@@ -411,7 +411,7 @@ export const TopContextBar: React.FC = () => {
             />
           </div>
           <div>
-            <label className="ehs-required mb-1 block font-medium text-black/80" htmlFor="cp-cfm">
+            <label className="tian-required mb-1 block font-medium text-black/80" htmlFor="cp-cfm">
               确认新密码
             </label>
             <input

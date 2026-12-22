@@ -98,7 +98,7 @@ const ConsoleShell: React.FC = () => {
       <div className="flex min-w-0 flex-1 flex-col">
         <TopContextBar />
         <main className="w-full flex-1 p-4">
-          <div key={`${activeRoute}-${refreshCounter}`} className="ehs-page-in">
+          <div key={`${activeRoute}-${refreshCounter}`} className="tian-page-in">
             <Suspense fallback={<PageSkeleton />}>
               {activeRoute === 'dashboard' && <DashboardPage />}
               {(activeRoute === 'tenants' || activeRoute === 'org-grids') && (

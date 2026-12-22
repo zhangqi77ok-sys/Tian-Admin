@@ -5,9 +5,9 @@ from __future__ import annotations
 from datetime import UTC, date, datetime
 from typing import Any
 
-from ehs_auth_sdk.token import blind_index_hmac, decrypt_field, encrypt_field
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from tian_auth_sdk.token import blind_index_hmac, decrypt_field, encrypt_field
 
 from iam_service.config import IAMSettings
 from iam_service.exceptions import ConflictError, NotFoundError, ValidationError

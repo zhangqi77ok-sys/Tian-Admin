@@ -96,8 +96,8 @@ async def test_migrate_all_parsers_advisory_lock_dry_run_and_sqlite_bootstrap(tm
     with pytest.raises(ValueError):
         _migrate_all.parse_shard_urls("invalid-no-equals")
 
-    k1 = _migrate_all.advisory_lock_key("ehs:migrate:iam-service")
-    k2 = _migrate_all.advisory_lock_key("ehs:migrate:iam-service")
+    k1 = _migrate_all.advisory_lock_key("tian:migrate:iam-service")
+    k2 = _migrate_all.advisory_lock_key("tian:migrate:iam-service")
     k3 = _migrate_all.advisory_lock_key("ehs:migrate:other")
     assert k1 == k2 and k1 != k3
     assert -(1 << 63) <= k1 < (1 << 63)

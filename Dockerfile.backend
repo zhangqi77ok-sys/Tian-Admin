@@ -10,14 +10,14 @@ WORKDIR /app
 
 # Copy workspace metadata and member pyproject files first for layer caching
 COPY pyproject.toml uv.lock .python-version README.md ./
-COPY libs/ehs-auth-sdk/pyproject.toml ./libs/ehs-auth-sdk/pyproject.toml
+COPY libs/tian-auth-sdk/pyproject.toml ./libs/tian-auth-sdk/pyproject.toml
 COPY services/iam-service/pyproject.toml ./services/iam-service/pyproject.toml
 
 # Install third-party workspace dependencies first (cached unless lockfile changes)
 RUN uv sync --frozen --no-dev --all-packages --no-install-workspace
 
 # Copy source code, Alembic configs, and migration scripts
-COPY libs/ehs-auth-sdk ./libs/ehs-auth-sdk
+COPY libs/tian-auth-sdk ./libs/tian-auth-sdk
 COPY services/iam-service ./services/iam-service
 COPY scripts ./scripts
 

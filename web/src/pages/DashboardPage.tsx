@@ -280,7 +280,7 @@ export const DashboardPage: React.FC = () => {
 
       {/* Row 2: 4 Generic Platform KPI Cards */}
       <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
-        <div className="ant-card ehs-card-hover p-4">
+        <div className="ant-card tian-card-hover p-4">
           <div className="flex items-start justify-between">
             <div>
               <div className="text-[13px] text-black/55">租户组织总数</div>
@@ -306,7 +306,7 @@ export const DashboardPage: React.FC = () => {
           </div>
         </div>
 
-        <div className="ant-card ehs-card-hover p-4">
+        <div className="ant-card tian-card-hover p-4">
           <div className="flex items-start justify-between">
             <div>
               <div className="text-[13px] text-black/55">活跃用户数</div>
@@ -330,7 +330,7 @@ export const DashboardPage: React.FC = () => {
           </div>
         </div>
 
-        <div className="ant-card ehs-card-hover p-4">
+        <div className="ant-card tian-card-hover p-4">
           <div className="flex items-start justify-between">
             <div>
               <div className="text-[13px] text-black/55">物理存储分片数</div>
@@ -354,7 +354,7 @@ export const DashboardPage: React.FC = () => {
           </div>
         </div>
 
-        <div className="ant-card ehs-card-hover p-4">
+        <div className="ant-card tian-card-hover p-4">
           <div className="flex items-start justify-between">
             <div>
               <div className="text-[13px] text-black/55">异常链路 / 拦截数</div>
