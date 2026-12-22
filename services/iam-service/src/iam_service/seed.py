@@ -853,8 +853,41 @@ async def _seed_lowcode_menus_and_templates(
                     ),
                 )
 
+    # Ensure 物联网中心 -> 设备与遥测 menu exists idempotently
+    iot_dir = (
+        await session.execute(select(Menu).where(Menu.route_key == "iot_dir"))
+    ).scalar_one_or_none()
+    if iot_dir is None:
+        iot_dir = await container.menu_service.create_menu(
+            session,
+            MenuCreate(
+                menu_type=MenuType.DIR,
+                title="物联网中心",
+                route_key="iot_dir",
+                route_path="/iot",
+                icon="Cpu",
+                sort_order=5,
+            ),
+        )
+    m_iot = (
+        await session.execute(select(Menu).where(Menu.route_key == "iot"))
+    ).scalar_one_or_none()
+    if m_iot is None:
+        m_iot = await container.menu_service.create_menu(
+            session,
+            MenuCreate(
+                parent_id=iot_dir.id,
+                menu_type=MenuType.MENU,
+                title="设备与遥测",
+                route_key="iot",
+                route_path="/iot/devices",
+                icon="Cpu",
+                perm_code="iot:device:manage",
+                sort_order=1,
+            ),
+        )
     # Also ensure existing tenants with TenantMenu rows gain access to these new generic menus
-    new_menu_ids = {lc_dir.id, m_forms.id, m_wf.id, m_tasks.id}
+    new_menu_ids = {lc_dir.id, m_forms.id, m_wf.id, m_tasks.id, iot_dir.id, m_iot.id}
     # Ensure dedicated 资质管理 menu exists under 系统管理 for existing DBs
     sys_dir = (
         await session.execute(select(Menu).where(Menu.route_key == "system"))

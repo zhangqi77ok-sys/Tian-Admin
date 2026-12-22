@@ -14,6 +14,7 @@ export type RouteId =
   | 'forms'
   | 'workflows'
   | 'wf_tasks'
+  | 'iot'
   | 'traces'
   | 'audit-logs';
 

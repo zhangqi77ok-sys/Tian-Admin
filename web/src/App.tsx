@@ -51,6 +51,9 @@ const GovernanceSimulatorPage = lazy(() =>
 const TraceExplorerPage = lazy(() =>
   import('./pages/TraceExplorerPage').then((m) => ({ default: m.TraceExplorerPage }))
 );
+const IotManagePage = lazy(() =>
+  import('./pages/IotManagePage').then((m) => ({ default: m.IotManagePage }))
+);
 
 const PageSkeleton: React.FC = () => (
   <div aria-busy="true" aria-label="页面模块加载中" className="space-y-3.5 animate-pulse">
@@ -121,6 +124,7 @@ const ConsoleShell: React.FC = () => {
               {activeRoute === 'forms' && <FormManagePage />}
               {activeRoute === 'workflows' && <WorkflowManagePage />}
               {activeRoute === 'wf_tasks' && <WorkflowTasksPage />}
+              {activeRoute === 'iot' && <IotManagePage />}
             </Suspense>
           </div>
         </main>

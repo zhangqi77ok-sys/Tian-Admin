@@ -152,6 +152,31 @@ services:
       timeout: 5s
       retries: 12
 
+  iot-service:
+    build:
+      context: .
+      dockerfile: services/iot-service/Dockerfile
+    container_name: ehs-iot-service
+    restart: unless-stopped
+    environment:
+      IOT_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:-ehs_dev_password}@postgres:5432/ehs_iam_catalog_db
+      IOT_PORT: "8002"
+      NACOS_ENABLED: ${NACOS_ENABLED:-true}
+      NACOS_SERVER_ADDR: ${NACOS_SERVER_ADDR:-http://nacos:8848}
+      NACOS_GROUP: ${NACOS_GROUP:-DEFAULT_GROUP}
+    ports:
+      - "${IOT_PORT:-8002}:8002"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nacos:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/healthz', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
   web:
     build:
       context: ./web

@@ -159,6 +159,21 @@ export const MENU_GROUPS: MenuGroup[] = [
     ],
   },
   {
+    id: 'iot_dir',
+    label: '物联网中心',
+    icon: 'Cpu',
+    children: [
+      {
+        id: 'iot',
+        label: '设备与遥测',
+        groupId: 'iot_dir',
+        groupLabel: '物联网中心',
+        icon: 'Cpu',
+        keywords: ['iot', 'device', 'sensor', 'telemetry', '物联网', '设备', '遥测', '告警'],
+      },
+    ],
+  },
+  {
     id: 'monitor',
     label: '系统监控',
     icon: 'Activity',
