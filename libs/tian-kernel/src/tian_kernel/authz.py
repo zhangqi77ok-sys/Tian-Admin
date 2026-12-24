@@ -150,6 +150,21 @@ class TenantDrilldownPolicy:
     pinned_write_tenant_id: str
 
 
+def _validate_materialized_path(path: str) -> str:
+    """Validate canonical tenant path (e.g. '/grp_a/east/'), blocking traversal & root wildcard."""
+    cleaned = (path or "").strip()
+    if not cleaned or cleaned == "/" or ".." in cleaned or "//" in cleaned:
+        raise AuthzViolationError(f"Malformed tenant path rejected: {path!r}", code="INVALID_TENANT_PATH")
+    if not cleaned.startswith("/"):
+        raise AuthzViolationError(f"Tenant path must start with '/': {path!r}", code="INVALID_TENANT_PATH")
+    segments = [seg for seg in cleaned.split("/") if seg]
+    if not segments:
+        raise AuthzViolationError(
+            f"Tenant path must contain at least one segment: {path!r}", code="INVALID_TENANT_PATH"
+        )
+    return "/" + "/".join(segments) + "/"
+
+
 def evaluate_parent_child_tenant_access(
     ctx: TenantContext,
     *,
@@ -159,6 +174,9 @@ def evaluate_parent_child_tenant_access(
     is_write: bool = False,
 ) -> TenantDrilldownPolicy:
     """Enforce parent-child tenant drilldown for reads and strict write-pinning for writes."""
+    actor_path = _validate_materialized_path(ctx.effective_tenant_path)
+    target_path = _validate_materialized_path(target_tenant_path)
+
     if is_write:
         pinned = ctx.effective_write_tenant_id
         if target_tenant_id != pinned:
@@ -169,7 +187,7 @@ def evaluate_parent_child_tenant_access(
             )
         return TenantDrilldownPolicy(
             can_read_subtree=False,
-            path_prefix=ctx.effective_tenant_path,
+            path_prefix=actor_path,
             pinned_write_tenant_id=pinned,
         )
 
@@ -177,20 +195,20 @@ def evaluate_parent_child_tenant_access(
     if target_tenant_id == ctx.effective_tenant_id:
         return TenantDrilldownPolicy(
             can_read_subtree=ctx.allow_subtree_read,
-            path_prefix=ctx.effective_tenant_path,
+            path_prefix=actor_path,
             pinned_write_tenant_id=ctx.effective_write_tenant_id,
         )
 
-    # Parent -> Child drilldown check via materialized path prefix
-    parent_prefix = ctx.effective_tenant_path.rstrip("/") + "/"
+    # Parent -> Child drilldown check via canonical materialized path prefix
     if (
         ctx.allow_subtree_read
         and target_allow_group_drilldown
-        and target_tenant_path.startswith(parent_prefix)
+        and target_path != actor_path
+        and target_path.startswith(actor_path)
     ):
         return TenantDrilldownPolicy(
             can_read_subtree=True,
-            path_prefix=parent_prefix,
+            path_prefix=actor_path,
             pinned_write_tenant_id=ctx.effective_write_tenant_id,
         )
 
