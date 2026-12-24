@@ -64,6 +64,9 @@ const SchedulerManagePage = lazy(() =>
 const AiHubPage = lazy(() =>
   import('./pages/AiHubPage').then((m) => ({ default: m.AiHubPage }))
 );
+const OpenPlatformPage = lazy(() =>
+  import('./pages/OpenPlatformPage').then((m) => ({ default: m.OpenPlatformPage }))
+);
 
 const PageSkeleton: React.FC = () => (
   <div aria-busy="true" aria-label="页面模块加载中" className="space-y-3.5 animate-pulse">
@@ -138,6 +141,7 @@ const ConsoleShell: React.FC = () => {
               {activeRoute === 'platform-kernel' && <PlatformKernelPage />}
               {activeRoute === 'scheduler' && <SchedulerManagePage />}
               {activeRoute === 'ai-hub' && <AiHubPage />}
+              {activeRoute === 'open-platform' && <OpenPlatformPage />}
             </Suspense>
           </div>
         </main>

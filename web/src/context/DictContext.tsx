@@ -115,6 +115,18 @@ const FALLBACK_DICT: Record<string, Record<string, { label: string; tone: TagTon
     APPROVED: { label: '已批准', tone: 'green' },
     REJECTED: { label: '已驳回', tone: 'red' },
   },
+  open_app_status: {
+    ACTIVE: { label: '已启用', tone: 'green' },
+    DISABLED: { label: '已停用', tone: 'default' },
+    REVOKED: { label: '已吊销', tone: 'red' },
+  },
+  open_api_scope: {
+    'open:forms:read': { label: '读取动态表单', tone: 'blue' },
+    'open:forms:write': { label: '提交动态表单', tone: 'cyan' },
+    'open:workflows:start': { label: '发起审批流程', tone: 'purple' },
+    'open:iot:ingest': { label: '上报设备遥测', tone: 'green' },
+    'open:ai:invoke': { label: '调用 AI 能力', tone: 'orange' },
+  },
 };
 
 function normalizeTone(color?: string | null, fallback: TagTone = 'default'): TagTone {

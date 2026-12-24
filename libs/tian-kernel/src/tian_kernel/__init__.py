@@ -28,6 +28,13 @@ from tian_kernel.idempotency import (
     InMemoryIdempotencyStore,
     attach_idempotency_middleware,
 )
+from tian_kernel.interceptors import (
+    DEFAULT_PUBLIC_PATHS,
+    RouteAllowlist,
+    TenantRateLimiter,
+    WriteAuditEntry,
+    install_kernel_interceptors,
+)
 from tian_kernel.messaging import (
     EventBroker,
     IdempotencyGuard,
@@ -40,6 +47,12 @@ from tian_kernel.observability import (
     attach_kernel_probes,
     configure_structured_logging,
     set_runtime_log_level,
+)
+from tian_kernel.openapi_auth import (
+    OpenApiAuthError,
+    OpenAppRecord,
+    OpenAppRegistry,
+    compute_openapi_signature,
 )
 from tian_kernel.plugins import (
     ModulePluginRegistry,
@@ -59,6 +72,7 @@ __all__ = [
     "BaseServiceClient",
     "ConfigValidationError",
     "ConfigWatcher",
+    "DEFAULT_PUBLIC_PATHS",
     "DistributedConfigCenter",
     "DynamicEngineRegistry",
     "EventBroker",
@@ -76,20 +90,28 @@ __all__ = [
     "InMemoryRebacProvider",
     "ModulePluginRegistry",
     "NatsJetStreamBroker",
+    "OpenApiAuthError",
+    "OpenAppRecord",
+    "OpenAppRegistry",
     "OpenFgaRebacProvider",
     "PluginError",
     "PluginSandboxTimeoutError",
     "RebacProvider",
     "ResolvedStorageTarget",
+    "RouteAllowlist",
     "ServiceCallError",
     "ServiceMetricsRegistry",
     "SpiRegistry",
     "StorageTopologyRouter",
     "SubprocessPluginSandbox",
     "TenantDrilldownPolicy",
+    "TenantRateLimiter",
+    "WriteAuditEntry",
     "attach_idempotency_middleware",
     "attach_kernel_probes",
+    "compute_openapi_signature",
     "configure_structured_logging",
     "evaluate_parent_child_tenant_access",
+    "install_kernel_interceptors",
     "set_runtime_log_level",
 ]

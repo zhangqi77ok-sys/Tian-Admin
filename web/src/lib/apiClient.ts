@@ -93,6 +93,12 @@ export function formatTraceparent(traceId: string, spanId: string): string {
 }
 
 function parseErrorReason(status: number, body: unknown, fallbackText: string): string {
+  if (status === 409 && body && typeof body === 'object' && (body as Record<string, unknown>).code === 'IDEMPOTENCY_IN_PROGRESS') {
+    return '请求正在处理中，请勿重复提交';
+  }
+  if (status === 429) {
+    return '请求过于频繁，请稍后再试';
+  }
   if (body && typeof body === 'object') {
     const obj = body as Record<string, unknown>;
     if (typeof obj.detail === 'string' && obj.detail.trim()) {

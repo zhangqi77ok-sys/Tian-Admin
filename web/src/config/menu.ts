@@ -202,6 +202,14 @@ export const MENU_GROUPS: MenuGroup[] = [
         icon: 'Sparkles',
         keywords: ['ai', 'rag', 'mcp', 'hitl', 'llm', '人工智能', '大模型'],
       },
+      {
+        id: 'open-platform',
+        label: '开放平台与安全',
+        groupId: 'platform_v2',
+        groupLabel: '平台微内核',
+        icon: 'KeyRound',
+        keywords: ['openapi', 'ak', 'sk', 'allowlist', 'rate limit', '开放平台', '白名单', '限流'],
+      },
     ],
   },
   {

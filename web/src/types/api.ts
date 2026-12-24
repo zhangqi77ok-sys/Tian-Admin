@@ -18,6 +18,7 @@ export type RouteId =
   | 'platform-kernel'
   | 'scheduler'
   | 'ai-hub'
+  | 'open-platform'
   | 'traces'
   | 'audit-logs';
 

@@ -111,7 +111,9 @@ def create_app(
     # v2 Microkernel control-plane registries (hot-reload config, dynamic storage topology, L2 plugins)
     from tian_kernel.config_center import DistributedConfigCenter
     from tian_kernel.idempotency import attach_idempotency_middleware
+    from tian_kernel.interceptors import RouteAllowlist, TenantRateLimiter
     from tian_kernel.messaging import InMemoryEventBroker
+    from tian_kernel.openapi_auth import OpenAppRegistry
     from tian_kernel.plugins import ModulePluginRegistry
     from tian_kernel.storage_router import DynamicEngineRegistry, StorageTopologyRouter
 
@@ -121,6 +123,9 @@ def create_app(
     app.state.config_center = DistributedConfigCenter(broker=kernel_broker)
     app.state.storage_router = StorageTopologyRouter(DynamicEngineRegistry(default_engine=db.engine))
     app.state.plugin_registry = ModulePluginRegistry(broker=kernel_broker)
+    app.state.allowlist = RouteAllowlist()
+    app.state.rate_limiter = TenantRateLimiter()
+    app.state.open_app_registry = OpenAppRegistry()
 
     # TracingMiddleware runs inside CORSMiddleware so CORS headers & exposed trace headers
     # are present on every response (including 4xx/5xx errors and OPTIONS preflights).

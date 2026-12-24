@@ -311,6 +311,28 @@ async def _seed_dictionaries(session: AsyncSession, container: IAMContainer) -> 
                 ("REJECTED", "已驳回", "red", 3),
             ],
         ),
+        (
+            "open_app_status",
+            "开放应用状态",
+            "第三方 OpenAPI 应用状态",
+            [
+                ("ACTIVE", "已启用", "green", 1),
+                ("DISABLED", "已停用", "default", 2),
+                ("REVOKED", "已吊销", "red", 3),
+            ],
+        ),
+        (
+            "open_api_scope",
+            "开放接口权限范围",
+            "第三方应用可申请的 OpenAPI Scope",
+            [
+                ("open:forms:read", "读取动态表单", "blue", 1),
+                ("open:forms:write", "提交动态表单", "cyan", 2),
+                ("open:workflows:start", "发起审批流程", "purple", 3),
+                ("open:iot:ingest", "上报设备遥测", "green", 4),
+                ("open:ai:invoke", "调用 AI 能力", "orange", 5),
+            ],
+        ),
     ]
 
     for code, name, remark, items in flat_specs:
@@ -984,6 +1006,7 @@ async def _seed_lowcode_menus_and_templates(
         ("platform-kernel", "配置与分片插件", "/platform-v2/kernel", "Database", "platform:kernel:manage", 1),
         ("scheduler", "分布式定时任务", "/platform-v2/scheduler", "Clock", "platform:scheduler:manage", 2),
         ("ai-hub", "AI 智能中枢", "/platform-v2/ai", "Sparkles", "platform:ai:manage", 3),
+        ("open-platform", "开放平台与安全", "/platform-v2/open-platform", "KeyRound", "platform:openapi:manage", 4),
     ]
     v2_menu_ids: set[str] = {v2_dir.id}
     for rk, title, rp, icon, perm, order in v2_menu_specs:

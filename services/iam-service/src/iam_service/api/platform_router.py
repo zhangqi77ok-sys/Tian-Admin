@@ -10,6 +10,8 @@ from tian_contracts.config import ConfigScope
 from tian_contracts.plugins import PluginManifest, PluginStatus
 from tian_contracts.storage import TenantStoragePolicy
 from tian_kernel.config_center import ConfigValidationError, DistributedConfigCenter
+from tian_kernel.interceptors import RouteAllowlist, TenantRateLimiter
+from tian_kernel.openapi_auth import OpenApiAuthError, OpenAppRegistry
 from tian_kernel.plugins import ModulePluginRegistry
 from tian_kernel.storage_router import StorageTopologyRouter
 
@@ -149,3 +151,125 @@ async def active_plugin_topology(request: Request) -> dict[str, Any]:
         "menus": [m.model_dump(mode="json") for m in reg.active_menus()],
         "permissions": reg.active_permissions(),
     }
+
+
+# ---- Security Governance: Dynamic Allowlist & Per-Tenant Rate Limits ----
+
+
+class AllowlistUpdateRequest(BaseModel):
+    dynamic_paths: list[str] = Field(default_factory=list)
+    dynamic_prefixes: list[str] = Field(default_factory=list)
+
+
+class TenantRateLimitUpsertRequest(BaseModel):
+    tenant_id: str = Field(min_length=1, max_length=64)
+    rpm: int = Field(ge=1, le=1_000_000)
+
+
+@router.get("/security/allowlist")
+async def get_security_allowlist(request: Request) -> dict[str, list[str]]:
+    al: RouteAllowlist = request.app.state.allowlist
+    return al.snapshot()
+
+
+@router.put("/security/allowlist")
+async def update_security_allowlist(body: AllowlistUpdateRequest, request: Request) -> dict[str, list[str]]:
+    al: RouteAllowlist = request.app.state.allowlist
+    al.set_dynamic(paths=body.dynamic_paths, prefixes=body.dynamic_prefixes)
+    return al.snapshot()
+
+
+@router.get("/security/rate-limits")
+async def get_rate_limits(request: Request) -> dict[str, Any]:
+    rl: TenantRateLimiter = request.app.state.rate_limiter
+    return {"default_rpm": rl.default_rpm, "overrides": rl.list_overrides()}
+
+
+@router.put("/security/rate-limits")
+async def upsert_rate_limit(body: TenantRateLimitUpsertRequest, request: Request) -> dict[str, Any]:
+    rl: TenantRateLimiter = request.app.state.rate_limiter
+    rl.set_tenant_rpm(body.tenant_id, body.rpm)
+    return {"default_rpm": rl.default_rpm, "overrides": rl.list_overrides()}
+
+
+# ---- Third-Party Open Platform (OpenApp AK/SK + OAuth2 client_credentials) ----
+
+
+class OpenAppCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    tenant_id: str = Field(min_length=1, max_length=64)
+    root_tenant_id: str | None = None
+    allowed_scopes: list[str] = Field(default_factory=list)
+    ip_whitelist: list[str] = Field(default_factory=list)
+    rate_limit_rpm: int = Field(default=600, ge=1, le=1_000_000)
+
+
+class OAuthTokenRequest(BaseModel):
+    app_key: str
+    app_secret: str
+    scopes: list[str] = Field(default_factory=list)
+
+
+@router.get("/open-apps")
+async def list_open_apps(
+    request: Request, tenant_id: str | None = Query(default=None)
+) -> list[dict[str, Any]]:
+    reg: OpenAppRegistry = request.app.state.open_app_registry
+    return [a.model_dump(mode="json") for a in reg.list_apps(tenant_id=tenant_id)]
+
+
+@router.post("/open-apps", status_code=status.HTTP_201_CREATED)
+async def create_open_app(body: OpenAppCreateRequest, request: Request) -> dict[str, Any]:
+    reg: OpenAppRegistry = request.app.state.open_app_registry
+    rec, secret = reg.create_app(
+        name=body.name,
+        tenant_id=body.tenant_id,
+        root_tenant_id=body.root_tenant_id,
+        allowed_scopes=body.allowed_scopes,
+        ip_whitelist=body.ip_whitelist,
+        rate_limit_rpm=body.rate_limit_rpm,
+    )
+    return {"app": rec.model_dump(mode="json"), "app_secret": secret}
+
+
+@router.post("/open-apps/{app_key}/toggle")
+async def toggle_open_app(
+    app_key: str, new_status: str = Query(...), request: Request = None
+) -> dict[str, Any]:  # type: ignore[assignment]
+    reg: OpenAppRegistry = request.app.state.open_app_registry
+    try:
+        updated = reg.set_status(app_key, new_status)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return updated.model_dump(mode="json")
+
+
+@router.post("/open-apps/{app_key}/rotate-secret")
+async def rotate_open_app_secret(app_key: str, request: Request) -> dict[str, Any]:
+    reg: OpenAppRegistry = request.app.state.open_app_registry
+    try:
+        new_secret = reg.rotate_secret(app_key)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"app_key": app_key, "app_secret": new_secret}
+
+
+@router.delete("/open-apps/{app_key}")
+async def delete_open_app(app_key: str, request: Request) -> dict[str, Any]:
+    reg: OpenAppRegistry = request.app.state.open_app_registry
+    if not reg.delete_app(app_key):
+        raise HTTPException(status_code=404, detail="OpenApp not found.")
+    return {"deleted": True, "app_key": app_key}
+
+
+@router.post("/open-apps/oauth/token")
+async def issue_open_oauth_token(body: OAuthTokenRequest, request: Request) -> dict[str, Any]:
+    reg: OpenAppRegistry = request.app.state.open_app_registry
+    try:
+        return reg.issue_oauth_token(
+            app_key=body.app_key,
+            app_secret=body.app_secret,
+            requested_scopes=body.scopes or None,
+        )
+    except OpenApiAuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.reason) from exc
