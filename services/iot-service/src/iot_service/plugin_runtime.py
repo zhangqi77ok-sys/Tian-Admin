@@ -130,3 +130,31 @@ def validate_and_save_plugin_zip(zip_bytes: bytes) -> dict[str, Any]:
         "package_path": str(target),
         "sha256": sha256,
     }
+
+
+_DRIVER_CACHE: dict[tuple[str, str], Any] = {}
+
+
+def load_plugin_driver(package_path: str, entry_point: str) -> Any:
+    """Load and cache a validated plugin driver instance from its saved .zip package."""
+    cache_key = (package_path, entry_point)
+    cached = _DRIVER_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    mod_name, cls_name = entry_point.split(":", 1)
+    with zipfile.ZipFile(package_path, "r") as zf:
+        py_name = next((n for n in zf.namelist() if n.endswith(f"{mod_name}.py")), None)
+        if not py_name:
+            raise ValueError(f"插件包缺少驱动文件: {mod_name}.py")
+        source = zf.read(py_name).decode("utf-8")
+
+    ns: dict[str, Any] = {}
+    exec(compile(source, py_name, "exec"), ns, ns)  # noqa: S102
+    cls = ns.get(cls_name)
+    if cls is None:
+        raise ValueError(f"驱动类 {cls_name} 不存在")
+    instance = cls()
+    _DRIVER_CACHE[cache_key] = instance
+    return instance
+

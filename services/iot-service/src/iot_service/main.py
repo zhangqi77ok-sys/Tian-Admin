@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -12,7 +14,7 @@ from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import desc, func, select
+from sqlalchemy import desc, func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from iot_service.models import (
@@ -24,9 +26,153 @@ from iot_service.models import (
     IoTTelemetry,
 )
 from iot_service.mqtt_worker import MQTTTelemetryWorker, publish_mqtt_sync
-from iot_service.plugin_runtime import build_sample_plugin_zip, validate_and_save_plugin_zip
+from iot_service.plugin_runtime import (
+    build_sample_plugin_zip,
+    load_plugin_driver,
+    validate_and_save_plugin_zip,
+)
 
 _mqtt_worker: MQTTTelemetryWorker | None = None
+
+
+class _IoTMetadataCache:
+    """Short-TTL in-memory metadata cache eliminating hot-path SELECT queries."""
+
+    def __init__(self, ttl_seconds: float = 10.0) -> None:
+        self.ttl_seconds = ttl_seconds
+        self._expires_at = 0.0
+        self.plugins: dict[str, tuple[str, str]] = {}  # code -> (package_path, entry_point)
+        self.devices: dict[str, tuple[str, str | None]] = {}  # device_code -> (id, product_id)
+        self.products: dict[str, dict[str, Any]] = {}  # product_id -> tsl_schema
+        self._lock = asyncio.Lock()
+
+    def invalidate(self) -> None:
+        self._expires_at = 0.0
+
+    async def ensure_fresh(self) -> None:
+        if time.monotonic() < self._expires_at:
+            return
+        async with self._lock:
+            if time.monotonic() < self._expires_at:
+                return
+            async with SessionLocal() as sess:
+                p_rows = (
+                    await sess.execute(select(IoTPlugin).where(IoTPlugin.status == "ENABLED"))
+                ).scalars().all()
+                d_rows = (await sess.execute(select(IoTDevice))).scalars().all()
+                pr_rows = (await sess.execute(select(IoTProduct))).scalars().all()
+            self.plugins = {
+                p.plugin_code: (p.package_path, p.entry_point) for p in p_rows if p.package_path
+            }
+            self.devices = {d.device_code: (d.id, d.product_id) for d in d_rows}
+            self.products = {p.id: (p.tsl_schema or {}) for p in pr_rows}
+            self._expires_at = time.monotonic() + self.ttl_seconds
+
+
+class _TelemetryBatchWriter:
+    """Async micro-batch telemetry writer with per-device shadow coalescing (zero row-lock contention)."""
+
+    def __init__(self, *, flush_interval: float = 0.1, max_batch_rows: int = 2000) -> None:
+        self.flush_interval = flush_interval
+        self.max_batch_rows = max_batch_rows
+        self._rows: list[dict[str, Any]] = []
+        self._shadows: dict[str, tuple[dict[str, Any], str, datetime]] = {}
+        self._task: asyncio.Task[None] | None = None
+        self._stop = asyncio.Event()
+        self.flushed_rows = 0
+
+    def enqueue(
+        self,
+        telemetry_rows: list[dict[str, Any]],
+        shadow_updates: dict[str, tuple[dict[str, Any], str, datetime]],
+    ) -> None:
+        self._rows.extend(telemetry_rows)
+        for dev_id, (props, st, ts) in shadow_updates.items():
+            prev = self._shadows.get(dev_id)
+            if prev is None:
+                self._shadows[dev_id] = (dict(props), st, ts)
+            else:
+                merged = prev[0]
+                merged.update(props)
+                self._shadows[dev_id] = (merged, "ALARM" if st == "ALARM" else prev[1], ts)
+
+    async def flush_once(self) -> int:
+        if not self._rows and not self._shadows:
+            return 0
+        rows_batch = self._rows
+        self._rows = []
+        shadows_batch = self._shadows
+        self._shadows = {}
+
+        async with SessionLocal() as sess:
+            if rows_batch:
+                # Chunk bulk Core INSERT to stay comfortably under asyncpg parameter limits
+                for i in range(0, len(rows_batch), 1000):
+                    await sess.execute(insert(IoTTelemetry), rows_batch[i : i + 1000])
+            if shadows_batch:
+                for dev_id in sorted(shadows_batch.keys()):
+                    props, st, ts = shadows_batch[dev_id]
+                    await sess.execute(
+                        update(IoTDevice)
+                        .where(IoTDevice.id == dev_id)
+                        .values(shadow_reported=props, status=st, last_seen_at=ts)
+                    )
+            await sess.commit()
+        self.flushed_rows += len(rows_batch)
+        return len(rows_batch)
+
+    def start(self) -> None:
+        if self._task is None:
+            self._stop.clear()
+            self._task = asyncio.create_task(self._loop(), name="iot-telemetry-batch-writer")
+
+    async def stop(self) -> None:
+        self._stop.set()
+        if self._task is not None:
+            await self._task
+            self._task = None
+        await self.flush_once()
+
+    async def _loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                if len(self._rows) >= self.max_batch_rows:
+                    await self.flush_once()
+                else:
+                    try:
+                        await asyncio.wait_for(self._stop.wait(), timeout=self.flush_interval)
+                    except TimeoutError:
+                        pass
+                    await self.flush_once()
+            except Exception:
+                await asyncio.sleep(0.1)
+
+
+_meta_cache = _IoTMetadataCache(ttl_seconds=10.0)
+_batch_writer = _TelemetryBatchWriter(flush_interval=0.1, max_batch_rows=2000)
+
+
+def _eval_tsl_alarm_from_schema(
+    tsl_schema: dict[str, Any] | None, metric_key: str, raw_value: Any
+) -> tuple[bool, str | None]:
+    if not tsl_schema:
+        return False, None
+    props = tsl_schema.get("properties") or []
+    prop = next((p for p in props if p.get("code") == metric_key), None)
+    if not prop:
+        return False, None
+    unit = prop.get("unit")
+    is_alarm = False
+    if prop.get("data_type") in ("int", "float"):
+        try:
+            num = float(raw_value)
+            if prop.get("max") is not None and prop.get("max") != "" and num > float(prop["max"]):
+                is_alarm = True
+            if prop.get("min") is not None and prop.get("min") != "" and num < float(prop["min"]):
+                is_alarm = True
+        except (TypeError, ValueError):
+            pass
+    return is_alarm, unit
 
 
 def _eval_tsl_alarm(product: IoTProduct | None, metric_key: str, raw_value: Any) -> tuple[bool, str | None]:
@@ -92,7 +238,13 @@ DATABASE_URL = os.getenv(
     "postgresql+asyncpg://ehs:ehs_dev_password@postgres:5432/tian_iot_db",
 )
 
-engine = create_async_engine(DATABASE_URL, pool_pre_ping=True)
+engine = create_async_engine(
+    DATABASE_URL,
+    pool_pre_ping=True,
+    pool_size=25,
+    max_overflow=35,
+    pool_timeout=30,
+)
 SessionLocal = async_sessionmaker(engine, expire_on_commit=False)
 
 
@@ -424,6 +576,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     async with engine.begin() as conn:
         await conn.run_sync(IoTBase.metadata.create_all)
     await _seed_demo_data()
+    _batch_writer.start()
     if os.getenv("MQTT_ENABLED", "false").lower() == "true":
         _mqtt_worker = MQTTTelemetryWorker(
             host=os.getenv("MQTT_HOST", "mosquitto"),
@@ -438,6 +591,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         if _mqtt_worker is not None:
             await _mqtt_worker.stop()
             _mqtt_worker = None
+        await _batch_writer.stop()
         await engine.dispose()
 
 
@@ -887,3 +1041,77 @@ async def list_telemetry(
         )
         for r in rows
     ]
+
+
+@app.post("/api/v1/iot/plugins/{plugin_code}/ingest")
+async def ingest_via_plugin(
+    plugin_code: str,
+    raw_payload: dict[str, Any],
+) -> dict[str, Any]:
+    """High-throughput plugin decode + async micro-batch telemetry & coalesced shadow ingestion."""
+    await _meta_cache.ensure_fresh()
+    plugin_meta = _meta_cache.plugins.get(plugin_code)
+    if plugin_meta is None:
+        _meta_cache.invalidate()
+        await _meta_cache.ensure_fresh()
+        plugin_meta = _meta_cache.plugins.get(plugin_code)
+    if plugin_meta is None:
+        raise HTTPException(status_code=404, detail=f"启用中的协议插件「{plugin_code}」不存在")
+
+    pkg_path, entry_point = plugin_meta
+    try:
+        driver = load_plugin_driver(pkg_path, entry_point)
+        decoded = driver.decode(raw_payload)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"插件解码失败: {exc}") from exc
+
+    records = decoded if isinstance(decoded, list) else [decoded]
+    now = datetime.now(UTC)
+    devices_processed = 0
+    metrics_written = 0
+    alarms = 0
+    rows_to_insert: list[dict[str, Any]] = []
+    shadow_updates: dict[str, tuple[dict[str, Any], str, datetime]] = {}
+
+    for item in records:
+        if not isinstance(item, dict):
+            continue
+        code = str(item.get("device_code", "")).strip()
+        dev_info = _meta_cache.devices.get(code)
+        if dev_info is None:
+            continue
+        dev_id, prod_id = dev_info
+        props = item.get("properties") or {}
+        if not isinstance(props, dict):
+            continue
+        tsl_schema = _meta_cache.products.get(prod_id) if prod_id else None
+        any_alarm = False
+        for k, v in props.items():
+            alarm, unit = _eval_tsl_alarm_from_schema(tsl_schema, str(k), v)
+            if alarm:
+                any_alarm = True
+                alarms += 1
+            rows_to_insert.append(
+                {
+                    "device_id": dev_id,
+                    "metric_key": str(k),
+                    "metric_value": str(v),
+                    "unit": unit,
+                    "is_alarm": alarm,
+                    "payload_json": {"plugin": plugin_code},
+                    "recorded_at": now,
+                }
+            )
+            metrics_written += 1
+        shadow_updates[dev_id] = (props, "ALARM" if any_alarm else "ONLINE", now)
+        devices_processed += 1
+
+    if rows_to_insert or shadow_updates:
+        _batch_writer.enqueue(rows_to_insert, shadow_updates)
+
+    return {
+        "plugin_code": plugin_code,
+        "devices_processed": devices_processed,
+        "metrics_written": metrics_written,
+        "alarms": alarms,
+    }
