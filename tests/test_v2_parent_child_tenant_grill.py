@@ -5,7 +5,12 @@ from __future__ import annotations
 import uuid
 
 import pytest
+from sqlalchemy import Column, Integer, String, select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.orm import DeclarativeBase
 from tian_auth_sdk.context import ActorType, TenantContext
+from tian_auth_sdk.contracts import DataScopeType, ModuleDataScope
+from tian_auth_sdk.scope_compiler import compile_data_scope_filters
 from tian_contracts.workflows import RebacRelationTuple
 from tian_kernel.authz import (
     AuthzViolationError,
@@ -224,3 +229,60 @@ async def test_grill_cross_tenant_rebac_isolation_deny_first_and_ai_obo_sod() ->
             granted_permissions={"forms:record:read"},
         )
     assert e_obo.value.code == "AI_OBO_REQUIRED"
+
+
+class _ScopeBase(DeclarativeBase):
+    pass
+
+
+class _ScopedDoc(_ScopeBase):
+    __tablename__ = "scoped_docs"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    root_tenant_id = Column(String(64), nullable=False)
+    tenant_id = Column(String(64), nullable=False)
+    tenant_path = Column(String(128), nullable=False)
+
+
+async def test_grill_sql_like_underscore_and_percent_wildcard_escaping() -> None:
+    """Ensure SQL LIKE '_' in 'grp_a' does NOT match 'grpXa.plant1' and '%' does NOT match all."""
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(_ScopeBase.metadata.create_all)
+
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    async with maker() as sess:
+        sess.add_all(
+            [
+                _ScopedDoc(root_tenant_id="root1", tenant_id="t1", tenant_path="grp_a"),
+                _ScopedDoc(root_tenant_id="root1", tenant_id="t2", tenant_path="grp_a.plant1"),
+                _ScopedDoc(root_tenant_id="root1", tenant_id="t3", tenant_path="grpXa.plant1"),
+            ]
+        )
+        await sess.commit()
+
+        ctx = _make_ctx(
+            effective_tenant_id="t1",
+            root_tenant_id="root1",
+            path="grp_a",
+            allow_subtree_read=True,
+        )
+        scope = ModuleDataScope(
+            scope_type=DataScopeType.TENANT_SUBTREE,
+            allow_subtree_read=True,
+            allowed_tenant_path_prefix="grp_a",
+        )
+        filters = compile_data_scope_filters(_ScopedDoc, scope, ctx)
+        rows = (await sess.execute(select(_ScopedDoc).where(*filters))).scalars().all()
+        assert sorted(r.tenant_path for r in rows) == ["grp_a", "grp_a.plant1"]
+
+        # Wildcard '%' prefix must NOT match grp_a.plant1 or grpXa.plant1
+        evil_scope = ModuleDataScope(
+            scope_type=DataScopeType.TENANT_SUBTREE,
+            allow_subtree_read=True,
+            allowed_tenant_path_prefix="%",
+        )
+        evil_filters = compile_data_scope_filters(_ScopedDoc, evil_scope, ctx)
+        evil_rows = (await sess.execute(select(_ScopedDoc).where(*evil_filters))).scalars().all()
+        assert evil_rows == []
+
+    await engine.dispose()

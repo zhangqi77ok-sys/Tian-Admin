@@ -57,9 +57,12 @@ def _tenant_subtree_filter(
     if scope.allowed_tenant_ids and tenant_col is not None:
         return tenant_col.in_(scope.allowed_tenant_ids)
 
-    prefix = scope.allowed_tenant_path_prefix or ctx.effective_tenant_path
+    prefix = (scope.allowed_tenant_path_prefix or ctx.effective_tenant_path or "").strip()
+    if any(bad in prefix for bad in ("..", "%")) or prefix == "/":
+        return false()
     if prefix and path_col is not None:
-        return or_(path_col == prefix, path_col.like(f"{prefix}.%"))
+        escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        return or_(path_col == prefix, path_col.like(f"{escaped}.%", escape="\\"))
 
     if tenant_col is not None:
         return tenant_col == ctx.effective_tenant_id
