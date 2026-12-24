@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from collections import deque
 from datetime import UTC, datetime
 from typing import Any, Protocol, runtime_checkable
 
@@ -84,8 +85,8 @@ def create_scheduler_app(
     event_broker: EventBroker = broker or InMemoryEventBroker()
     lock: DistributedLeaseLock = lease_lock or InMemoryLeaseLock()
     jobs: dict[str, ScheduledJobSpec] = {}
-    runs: list[JobRunAudit] = []
-    dispatched_batches: list[TenantFanoutBatch] = []
+    runs: deque[JobRunAudit] = deque(maxlen=1000)
+    dispatched_batches: deque[TenantFanoutBatch] = deque(maxlen=1000)
 
     app = FastAPI(
         title="Tian-Admin v2 Distributed Scheduler Service",

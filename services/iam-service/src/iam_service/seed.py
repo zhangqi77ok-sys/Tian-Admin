@@ -248,6 +248,69 @@ async def _seed_dictionaries(session: AsyncSession, container: IAMContainer) -> 
                 ("APPROVAL", "综合审批", "green", 6),
             ],
         ),
+        (
+            "config_scope",
+            "配置作用域",
+            "分布式热加载配置层级",
+            [
+                ("GLOBAL", "平台全局", "blue", 1),
+                ("SERVICE", "微服务级", "cyan", 2),
+                ("TENANT", "租户覆盖", "purple", 3),
+            ],
+        ),
+        (
+            "storage_isolation_mode",
+            "存储隔离模式",
+            "动态分库与分表路由隔离策略",
+            [
+                ("SHARED_TABLE_RLS", "共享表 RLS", "blue", 1),
+                ("SHARED_DB_TABLE_SHARD", "共享库分表", "cyan", 2),
+                ("DEDICATED_DB", "独立物理库", "orange", 3),
+            ],
+        ),
+        (
+            "storage_migration_state",
+            "存储迁移状态",
+            "租户在线分片迁移状态机",
+            [
+                ("ACTIVE", "运行中", "green", 1),
+                ("DUAL_WRITE", "双写迁移", "orange", 2),
+                ("VERIFY", "数据对账", "blue", 3),
+                ("CUTOVER", "切流完成", "green", 4),
+            ],
+        ),
+        (
+            "plugin_status",
+            "插件运行状态",
+            "热插拔业务模块插件状态",
+            [
+                ("ENABLED", "已启用", "green", 1),
+                ("DISABLED", "已停用", "default", 2),
+                ("INSTALLED", "已安装", "blue", 3),
+                ("ERROR", "异常", "red", 4),
+            ],
+        ),
+        (
+            "scheduler_run_status",
+            "定时任务执行状态",
+            "分布式调度运行结果",
+            [
+                ("SUCCEEDED", "执行成功", "green", 1),
+                ("SKIPPED_LOCKED", "租约跳过", "gold", 2),
+                ("RUNNING", "执行中", "blue", 3),
+                ("FAILED", "执行失败", "red", 4),
+            ],
+        ),
+        (
+            "ai_hitl_status",
+            "AI 人工确认状态",
+            "高危 MCP 工具 HITL 审批状态",
+            [
+                ("PENDING", "待确认", "orange", 1),
+                ("APPROVED", "已批准", "green", 2),
+                ("REJECTED", "已驳回", "red", 3),
+            ],
+        ),
     ]
 
     for code, name, remark, items in flat_specs:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -90,23 +89,9 @@ def create_app(
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         if auto_create_schema:
             await db.init_schema()
-        nacos_client = None
-        if os.getenv("NACOS_ENABLED", "false").lower() == "true":
-            from iam_service.services.nacos_client import NacosBootstrapClient
-
-            nacos_client = NacosBootstrapClient(
-                server_addr=os.getenv("NACOS_SERVER_ADDR", "http://nacos:8848"),
-                service_name=cfg.service_name,
-                port=int(os.getenv("IAM_PORT", "8001")),
-                group=os.getenv("NACOS_GROUP", "DEFAULT_GROUP"),
-                namespace=os.getenv("NACOS_NAMESPACE", "public"),
-            )
-            nacos_client.start()
         try:
             yield
         finally:
-            if nacos_client is not None:
-                await nacos_client.stop()
             if owns_engine:
                 await db.dispose()
 

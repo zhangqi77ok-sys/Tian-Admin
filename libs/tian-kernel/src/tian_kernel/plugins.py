@@ -167,10 +167,14 @@ sys.stdout.write(json.dumps({"ok": True, "result": result}, ensure_ascii=False))
 class SubprocessPluginSandbox:
     """L3 Out-of-Process crash-isolated sandbox for untrusted vendor/tenant plugins."""
 
+    MAX_SOURCE_BYTES = 32_768
+
     def __init__(self, *, timeout_seconds: float = 3.0) -> None:
         self.timeout_seconds = timeout_seconds
 
     async def execute(self, plugin_source: str, function_name: str, payload: dict[str, Any]) -> Any:
+        if len(plugin_source.encode("utf-8")) > self.MAX_SOURCE_BYTES:
+            raise PluginError("L3 sandbox plugin source exceeds 32 KB limit.")
         proc = await asyncio.create_subprocess_exec(
             sys.executable,
             "-I",
@@ -179,6 +183,7 @@ class SubprocessPluginSandbox:
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env={},
         )
         req_bytes = json.dumps(
             {"source": plugin_source, "function": function_name, "payload": payload},

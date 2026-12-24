@@ -24,7 +24,6 @@ from iot_service.models import (
     IoTTelemetry,
 )
 from iot_service.mqtt_worker import MQTTTelemetryWorker, publish_mqtt_sync
-from iot_service.nacos_client import IoTNacosClient
 from iot_service.plugin_runtime import build_sample_plugin_zip, validate_and_save_plugin_zip
 
 _mqtt_worker: MQTTTelemetryWorker | None = None
@@ -425,14 +424,6 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     async with engine.begin() as conn:
         await conn.run_sync(IoTBase.metadata.create_all)
     await _seed_demo_data()
-    nacos = None
-    if os.getenv("NACOS_ENABLED", "false").lower() == "true":
-        nacos = IoTNacosClient(
-            server_addr=os.getenv("NACOS_SERVER_ADDR", "http://nacos:8848"),
-            port=int(os.getenv("IOT_PORT", "8002")),
-            group=os.getenv("NACOS_GROUP", "DEFAULT_GROUP"),
-        )
-        nacos.start()
     if os.getenv("MQTT_ENABLED", "false").lower() == "true":
         _mqtt_worker = MQTTTelemetryWorker(
             host=os.getenv("MQTT_HOST", "mosquitto"),
@@ -447,8 +438,6 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         if _mqtt_worker is not None:
             await _mqtt_worker.stop()
             _mqtt_worker = None
-        if nacos is not None:
-            await nacos.stop()
         await engine.dispose()
 
 

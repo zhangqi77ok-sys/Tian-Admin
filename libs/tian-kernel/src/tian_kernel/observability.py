@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
@@ -81,8 +82,17 @@ def set_runtime_log_level(level: str) -> str:
     return normalized
 
 
+_UUID_OR_ID_RE = re.compile(r"/[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}|/\d+(?=/|$)")
+
+
+def _normalize_metrics_path(path: str) -> str:
+    return _UUID_OR_ID_RE.sub("/:id", path)[:120]
+
+
 class ServiceMetricsRegistry:
-    """Lightweight in-process Prometheus exposition metrics registry."""
+    """Bounded in-process Prometheus exposition metrics registry (anti-cardinality OOM)."""
+
+    MAX_SERIES = 2000
 
     def __init__(self, service_name: str) -> None:
         self.service_name = service_name
@@ -94,9 +104,14 @@ class ServiceMetricsRegistry:
     def record_http(
         self, method: str, path: str, status_code: int, duration_sec: float, tenant_id: str = "anon"
     ) -> None:
-        self._requests_total[(method, path, status_code, tenant_id)] += 1
-        self._request_duration_sum[(method, path)] += duration_sec
-        self._request_duration_count[(method, path)] += 1
+        norm_path = _normalize_metrics_path(path)
+        key = (method, norm_path, status_code, tenant_id)
+        if key in self._requests_total or len(self._requests_total) < self.MAX_SERIES:
+            self._requests_total[key] += 1
+        dkey = (method, norm_path)
+        if dkey in self._request_duration_sum or len(self._request_duration_sum) < self.MAX_SERIES:
+            self._request_duration_sum[dkey] += duration_sec
+            self._request_duration_count[dkey] += 1
 
     def inc(self, metric_name: str, amount: int = 1) -> None:
         self._custom_counters[metric_name] += amount
@@ -142,6 +157,10 @@ def attach_kernel_probes(
     ) -> Response:
         start = time.perf_counter()
         response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault("Cache-Control", "no-store")
         elapsed = time.perf_counter() - start
         ctx = get_tenant_context()
         tid = ctx.effective_tenant_id if ctx else "anon"

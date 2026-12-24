@@ -3,6 +3,7 @@ import { GlobalErrorBanner } from './components/GlobalErrorBanner';
 import { Sidebar } from './components/Sidebar';
 import { TopContextBar } from './components/TopContextBar';
 import { SettingsDrawer } from './components/ui/SettingsDrawer';
+import { ToastViewport } from './components/ui/Toast';
 import { AppProvider, useApp } from './context/AppContext';
 import { DictProvider } from './context/DictContext';
 
@@ -143,6 +144,7 @@ const ConsoleShell: React.FC = () => {
       </div>
       <SettingsDrawer />
       <GlobalErrorBanner />
+      <ToastViewport />
     </div>
   );
 };

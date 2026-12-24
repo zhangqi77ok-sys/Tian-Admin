@@ -77,9 +77,42 @@ const FALLBACK_DICT: Record<string, Record<string, { label: string; tone: TagTon
   },
   hitl_status: {
     PENDING_APPROVAL: { label: '待人工审批', tone: 'purple' },
-    PENDING: { label: '待人工审批', tone: 'purple' },
+    PENDING: { label: '待确认', tone: 'orange' },
     APPROVED: { label: '已批准', tone: 'green' },
     EXECUTED: { label: '已执行', tone: 'green' },
+    REJECTED: { label: '已驳回', tone: 'red' },
+  },
+  config_scope: {
+    GLOBAL: { label: '平台全局', tone: 'blue' },
+    SERVICE: { label: '微服务级', tone: 'cyan' },
+    TENANT: { label: '租户覆盖', tone: 'purple' },
+  },
+  storage_isolation_mode: {
+    SHARED_TABLE_RLS: { label: '共享表 RLS', tone: 'blue' },
+    SHARED_DB_TABLE_SHARD: { label: '共享库分表', tone: 'cyan' },
+    DEDICATED_DB: { label: '独立物理库', tone: 'orange' },
+  },
+  storage_migration_state: {
+    ACTIVE: { label: '运行中', tone: 'green' },
+    DUAL_WRITE: { label: '双写迁移', tone: 'orange' },
+    VERIFY: { label: '数据对账', tone: 'blue' },
+    CUTOVER: { label: '切流完成', tone: 'green' },
+  },
+  plugin_status: {
+    ENABLED: { label: '已启用', tone: 'green' },
+    DISABLED: { label: '已停用', tone: 'default' },
+    INSTALLED: { label: '已安装', tone: 'blue' },
+    ERROR: { label: '异常', tone: 'red' },
+  },
+  scheduler_run_status: {
+    SUCCEEDED: { label: '执行成功', tone: 'green' },
+    SKIPPED_LOCKED: { label: '租约跳过', tone: 'gold' },
+    RUNNING: { label: '执行中', tone: 'blue' },
+    FAILED: { label: '执行失败', tone: 'red' },
+  },
+  ai_hitl_status: {
+    PENDING: { label: '待确认', tone: 'orange' },
+    APPROVED: { label: '已批准', tone: 'green' },
     REJECTED: { label: '已驳回', tone: 'red' },
   },
 };
@@ -111,6 +144,12 @@ function normalizeTone(color?: string | null, fallback: TagTone = 'default'): Ta
   }
 }
 
+export interface DictOption {
+  value: string;
+  label: string;
+  tone: TagTone;
+}
+
 interface DictContextValue {
   dictMap: DictMap;
   loading: boolean;
@@ -120,6 +159,7 @@ interface DictContextValue {
     value?: string | number | null,
     backendLabel?: string | null
   ) => { label: string; tone: TagTone };
+  getDictOptions: (typeCode: string) => DictOption[];
 }
 
 const DictContext = createContext<DictContextValue | null>(null);
@@ -177,9 +217,30 @@ export const DictProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [dictMap]
   );
 
+  const getDictOptions = useCallback(
+    (typeCode: string): DictOption[] => {
+      const serverGroup = dictMap[typeCode];
+      if (serverGroup && Object.keys(serverGroup).length > 0) {
+        return Object.entries(serverGroup).map(([value, entry]) => ({
+          value,
+          label: entry.label || value,
+          tone: normalizeTone(entry.tag_color, 'default'),
+        }));
+      }
+      const fallbackGroup = FALLBACK_DICT[typeCode];
+      if (!fallbackGroup) return [];
+      return Object.entries(fallbackGroup).map(([value, entry]) => ({
+        value,
+        label: entry.label,
+        tone: entry.tone,
+      }));
+    },
+    [dictMap]
+  );
+
   const value = useMemo<DictContextValue>(
-    () => ({ dictMap, loading, refreshDicts, tDict }),
-    [dictMap, loading, refreshDicts, tDict]
+    () => ({ dictMap, loading, refreshDicts, tDict, getDictOptions }),
+    [dictMap, loading, refreshDicts, tDict, getDictOptions]
   );
 
   return <DictContext.Provider value={value}>{children}</DictContext.Provider>;
@@ -193,6 +254,7 @@ export function useDict(): DictContextValue {
       loading: false,
       refreshDicts: async () => {},
       tDict: (_t, v, b) => ({ label: b || String(v ?? '-'), tone: 'default' }),
+      getDictOptions: () => [],
     };
   }
   return ctx;

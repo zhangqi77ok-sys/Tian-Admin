@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -53,7 +54,10 @@ class DynamicEngineRegistry:
             raise KeyError(
                 f"No AsyncEngine registered for shard_key={shard_key!r} and no database_url supplied."
             )
-        engine = create_async_engine(database_url, pool_pre_ping=True)
+        engine_kwargs: dict[str, Any] = {"pool_pre_ping": True}
+        if not database_url.startswith("sqlite"):
+            engine_kwargs.update({"pool_size": 10, "max_overflow": 20, "pool_recycle": 1800})
+        engine = create_async_engine(database_url, **engine_kwargs)
         self._engines[shard_key] = engine
         self._urls[shard_key] = database_url
         return engine
@@ -74,6 +78,9 @@ class DynamicEngineRegistry:
         self._urls.clear()
 
 
+_SAFE_IDENT_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]{0,62}$")
+
+
 class StorageTopologyRouter:
     """Routes tenant sessions across Shared-Table RLS, Table/Schema Shard, and Dedicated DB."""
 
@@ -83,6 +90,9 @@ class StorageTopologyRouter:
 
     def set_policy(self, policy: TenantStoragePolicy) -> None:
         """Hot-update a tenant's storage isolation policy without restarting the service."""
+        for sname in (policy.schema_name, policy.target_schema_name):
+            if sname is not None and not _SAFE_IDENT_RE.match(sname):
+                raise ValueError(f"Unsafe SQL schema identifier rejected: {sname!r}")
         self._policies[policy.tenant_id] = policy
         if policy.isolation_mode == IsolationMode.DEDICATED_DB and policy.database_url:
             self._registry.get_or_create(policy.shard_key, policy.database_url)

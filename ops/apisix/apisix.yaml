@@ -1,57 +1,5 @@
 routes:
-  # Zero-downtime route cutover: Dynamic Forms -> form-service:8003
-  - id: form-service-cutover-route
-    name: form-service-via-dns
-    priority: 10
-    uri: /iam-api/api/v1/forms/*
-    upstream:
-      type: roundrobin
-      nodes:
-        "form-service:8003": 1
-    plugins:
-      proxy-rewrite:
-        regex_uri:
-          - "^/iam-api/(.*)"
-          - "/$1"
-      limit-count:
-        count: 1200
-        time_window: 60
-        key_type: var
-        key: remote_addr
-        rejected_code: 429
-      response-rewrite:
-        headers:
-          set:
-            X-Gateway: apache-apisix
-            X-Upstream-Service: form-service
-
-  # Zero-downtime route cutover: Approval Workflows -> workflow-service:8004
-  - id: workflow-service-cutover-route
-    name: workflow-service-via-dns
-    priority: 10
-    uri: /iam-api/api/v1/workflows/*
-    upstream:
-      type: roundrobin
-      nodes:
-        "workflow-service:8004": 1
-    plugins:
-      proxy-rewrite:
-        regex_uri:
-          - "^/iam-api/(.*)"
-          - "/$1"
-      limit-count:
-        count: 1200
-        time_window: 60
-        key_type: var
-        key: remote_addr
-        rejected_code: 429
-      response-rewrite:
-        headers:
-          set:
-            X-Gateway: apache-apisix
-            X-Upstream-Service: workflow-service
-
-  # Core IAM Control Plane -> iam-service:8001
+  # Core IAM Control Plane (includes Console Forms & Workflows APIs) -> iam-service:8001
   - id: iam-api-route
     name: iam-service-via-dns
     priority: 1
@@ -72,6 +20,42 @@ routes:
         key: remote_addr
         rejected_code: 429
         show_limit_quota_header: true
+      response-rewrite:
+        headers:
+          set:
+            X-Gateway: apache-apisix
+
+  # Standalone Sharded Dynamic Form Engine v2 -> form-service:8003
+  - id: form-v2-api-route
+    name: form-service-v2-via-dns
+    uri: /form-v2-api/*
+    upstream:
+      type: roundrobin
+      nodes:
+        "form-service:8003": 1
+    plugins:
+      proxy-rewrite:
+        regex_uri:
+          - "^/form-v2-api/(.*)"
+          - "/$1"
+      response-rewrite:
+        headers:
+          set:
+            X-Gateway: apache-apisix
+
+  # Standalone Durable Approval Workflow Engine v2 -> workflow-service:8004
+  - id: workflow-v2-api-route
+    name: workflow-service-v2-via-dns
+    uri: /workflow-v2-api/*
+    upstream:
+      type: roundrobin
+      nodes:
+        "workflow-service:8004": 1
+    plugins:
+      proxy-rewrite:
+        regex_uri:
+          - "^/workflow-v2-api/(.*)"
+          - "/$1"
       response-rewrite:
         headers:
           set:

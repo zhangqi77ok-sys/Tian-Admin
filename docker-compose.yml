@@ -66,24 +66,6 @@ services:
     volumes:
       - rustfs_data:/data
 
-  nacos:
-    image: nacos/nacos-server:v2.4.3
-    container_name: ehs-nacos
-    profiles: ["legacy-nacos"]
-    restart: unless-stopped
-    environment:
-      MODE: standalone
-      JVM_XMS: 256m
-      JVM_XMX: 512m
-      JVM_XMN: 128m
-      NACOS_AUTH_ENABLE: "false"
-      PREFER_HOST_MODE: hostname
-    ports:
-      - "${NACOS_PORT:-8848}:8848"
-      - "${NACOS_GRPC_PORT:-9848}:9848"
-    volumes:
-      - nacos_data:/home/nacos/data
-
   apisix:
     image: apache/apisix:3.11.0-debian
     container_name: ehs-apisix
@@ -135,7 +117,6 @@ services:
       RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-rustfsadmin}
       RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-rustfsadmin123}
       RUSTFS_BUCKET: ${RUSTFS_BUCKET:-admin-files}
-      NACOS_ENABLED: ${NACOS_ENABLED:-false}
     ports:
       - "${IAM_PORT:-8001}:8001"
     volumes:
@@ -258,7 +239,6 @@ services:
       MQTT_HOST: ${MQTT_HOST:-mosquitto}
       MQTT_PORT: ${MQTT_PORT:-1883}
       MQTT_TOPIC: ${MQTT_TOPIC:-tian/+/telemetry}
-      NACOS_ENABLED: ${NACOS_ENABLED:-false}
     ports:
       - "${IOT_PORT:-8002}:8002"
     volumes:
@@ -308,5 +288,4 @@ volumes:
   nats_data:
   ehs_uploads:
   rustfs_data:
-  nacos_data:
   iot_plugins:
