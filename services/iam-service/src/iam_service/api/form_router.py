@@ -235,6 +235,7 @@ async def update_form_definition(
     if payload.ui_schema is not None:
         form_def.ui_schema = payload.ui_schema
     await session.flush()
+    await session.refresh(form_def)
     await container.audit_service.append_log(
         session,
         tenant_id=form_def.tenant_id,
@@ -280,6 +281,7 @@ async def publish_form_definition(
         o.status = "DEPRECATED"
     form_def.status = "PUBLISHED"
     await session.flush()
+    await session.refresh(form_def)
     await container.audit_service.append_log(
         session,
         tenant_id=form_def.tenant_id,

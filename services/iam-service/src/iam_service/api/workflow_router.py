@@ -446,6 +446,7 @@ async def update_wf_definition(
     if payload.graph_dsl is not None:
         wf_def.graph_dsl = payload.graph_dsl
     await session.flush()
+    await session.refresh(wf_def)
     return _def_out(wf_def)
 
 
@@ -476,6 +477,7 @@ async def publish_wf_definition(
         o.is_published = False
     wf_def.is_published = True
     await session.flush()
+    await session.refresh(wf_def)
     await container.audit_service.append_log(
         session,
         tenant_id=wf_def.tenant_id,
