@@ -11,17 +11,25 @@ WORKDIR /app
 # Copy workspace metadata and member pyproject files first for layer caching
 COPY pyproject.toml uv.lock .python-version README.md ./
 COPY libs/tian-auth-sdk/pyproject.toml ./libs/tian-auth-sdk/pyproject.toml
+COPY libs/tian-contracts/pyproject.toml ./libs/tian-contracts/pyproject.toml
+COPY libs/tian-kernel/pyproject.toml ./libs/tian-kernel/pyproject.toml
 COPY services/iam-service/pyproject.toml ./services/iam-service/pyproject.toml
+COPY services/form-service/pyproject.toml ./services/form-service/pyproject.toml
+COPY services/workflow-service/pyproject.toml ./services/workflow-service/pyproject.toml
+COPY services/scheduler-service/pyproject.toml ./services/scheduler-service/pyproject.toml
+COPY services/ai-service/pyproject.toml ./services/ai-service/pyproject.toml
+COPY services/iot-service/pyproject.toml ./services/iot-service/pyproject.toml
+COPY services/async-worker/pyproject.toml ./services/async-worker/pyproject.toml
 
 # Install third-party workspace dependencies first (cached unless lockfile changes)
 RUN uv sync --frozen --no-dev --all-packages --no-install-workspace
 
 # Copy source code, Alembic configs, and migration scripts
-COPY libs/tian-auth-sdk ./libs/tian-auth-sdk
-COPY services/iam-service ./services/iam-service
+COPY libs ./libs
+COPY services ./services
 COPY scripts ./scripts
 
-# Install local workspace packages into .venv
+# Install all local workspace packages into .venv
 RUN uv sync --frozen --no-dev --all-packages
 
 
@@ -46,4 +54,4 @@ COPY --from=builder --chown=ehs:ehs /app/scripts /app/scripts
 
 USER ehs
 
-EXPOSE 8001
+EXPOSE 8001 8003 8004 8005 8006

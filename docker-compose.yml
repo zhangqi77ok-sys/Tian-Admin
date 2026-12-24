@@ -69,6 +69,7 @@ services:
   nacos:
     image: nacos/nacos-server:v2.4.3
     container_name: ehs-nacos
+    profiles: ["legacy-nacos"]
     restart: unless-stopped
     environment:
       MODE: standalone
@@ -93,8 +94,11 @@ services:
       - ./ops/apisix/config.yaml:/usr/local/apisix/conf/config.yaml:ro
       - ./ops/apisix/apisix.yaml:/usr/local/apisix/conf/apisix.yaml:ro
     depends_on:
-      - nacos
       - iam-service
+      - form-service
+      - workflow-service
+      - scheduler-service
+      - ai-service
 
   db-migrator:
     build:
@@ -131,10 +135,7 @@ services:
       RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-rustfsadmin}
       RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-rustfsadmin123}
       RUSTFS_BUCKET: ${RUSTFS_BUCKET:-admin-files}
-      NACOS_ENABLED: ${NACOS_ENABLED:-true}
-      NACOS_SERVER_ADDR: ${NACOS_SERVER_ADDR:-http://nacos:8848}
-      NACOS_NAMESPACE: ${NACOS_NAMESPACE:-public}
-      NACOS_GROUP: ${NACOS_GROUP:-DEFAULT_GROUP}
+      NACOS_ENABLED: ${NACOS_ENABLED:-false}
     ports:
       - "${IAM_PORT:-8001}:8001"
     volumes:
@@ -148,6 +149,97 @@ services:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/healthz', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  form-service:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    container_name: tian-form-service
+    restart: unless-stopped
+    command: ["uvicorn", "form_service.asgi:app", "--host", "0.0.0.0", "--port", "8003"]
+    environment:
+      FORM_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:-ehs_dev_password}@postgres:5432/tian_form_db
+      AUTO_CREATE_SCHEMA: "true"
+      NATS_URL: nats://nats:4222
+    ports:
+      - "${FORM_PORT:-8003}:8003"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/healthz', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  workflow-service:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    container_name: tian-workflow-service
+    restart: unless-stopped
+    command: ["uvicorn", "workflow_service.asgi:app", "--host", "0.0.0.0", "--port", "8004"]
+    environment:
+      WORKFLOW_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:-ehs_dev_password}@postgres:5432/tian_workflow_db
+      AUTO_CREATE_SCHEMA: "true"
+      NATS_URL: nats://nats:4222
+    ports:
+      - "${WORKFLOW_PORT:-8004}:8004"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8004/healthz', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  scheduler-service:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    container_name: tian-scheduler-service
+    restart: unless-stopped
+    command: ["uvicorn", "scheduler_service.asgi:app", "--host", "0.0.0.0", "--port", "8005"]
+    environment:
+      VALKEY_URL: redis://valkey:6379/0
+      NATS_URL: nats://nats:4222
+    ports:
+      - "${SCHEDULER_PORT:-8005}:8005"
+    depends_on:
+      valkey:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8005/healthz', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  ai-service:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    container_name: tian-ai-service
+    restart: unless-stopped
+    command: ["uvicorn", "ai_service.asgi:app", "--host", "0.0.0.0", "--port", "8006"]
+    environment:
+      NATS_URL: nats://nats:4222
+    ports:
+      - "${AI_PORT:-8006}:8006"
+    depends_on:
+      nats:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8006/healthz', timeout=3)"]
       interval: 5s
       timeout: 5s
       retries: 12
@@ -166,13 +258,14 @@ services:
       MQTT_HOST: ${MQTT_HOST:-mosquitto}
       MQTT_PORT: ${MQTT_PORT:-1883}
       MQTT_TOPIC: ${MQTT_TOPIC:-tian/+/telemetry}
-      NACOS_ENABLED: ${NACOS_ENABLED:-true}
-      NACOS_SERVER_ADDR: ${NACOS_SERVER_ADDR:-http://nacos:8848}
-      NACOS_GROUP: ${NACOS_GROUP:-DEFAULT_GROUP}
+      NACOS_ENABLED: ${NACOS_ENABLED:-false}
     ports:
       - "${IOT_PORT:-8002}:8002"
     volumes:
       - iot_plugins:/app/data/iot-plugins
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   mosquitto:
     image: eclipse-mosquitto:2
@@ -182,16 +275,6 @@ services:
       - "${MQTT_PORT:-1883}:1883"
     volumes:
       - ./ops/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
-    depends_on:
-      postgres:
-        condition: service_healthy
-      nacos:
-        condition: service_started
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/healthz', timeout=3)"]
-      interval: 5s
-      timeout: 5s
-      retries: 12
 
   web:
     build:
