@@ -1,0 +1,15 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "tian-contracts"
+version = "0.2.0"
+description = "Pure Pydantic v2 cross-service DTOs, event envelopes, and topic constants for Tian-Admin v2"
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic>=2.9.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/tian_contracts"]

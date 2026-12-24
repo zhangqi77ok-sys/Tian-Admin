@@ -1,0 +1,19 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ai-service"
+version = "0.2.0"
+description = "Pluggable AI-Native Service: Multi-provider Model Gateway, Multi-Tenant RAG, Zero-Trust MCP OBO Gateway, and HITL"
+requires-python = ">=3.12"
+dependencies = [
+    "tian-contracts",
+    "tian-kernel",
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.30.0",
+    "pydantic>=2.9.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ai_service"]

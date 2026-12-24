@@ -1,0 +1,28 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "tian-kernel"
+version = "0.2.0"
+description = "Clean-slate pure-Python microkernel: dynamic DB/table routing, 3-tier hot-pluggable plugins, distributed hot-reload config, 4D parent-child AuthZ + ReBAC, and service HTTP/messaging clients"
+requires-python = ">=3.12"
+dependencies = [
+    "tian-contracts",
+    "tian-auth-sdk",
+    "fastapi>=0.115.0",
+    "httpx>=0.27.0",
+    "orjson>=3.10.0",
+    "pydantic>=2.9.0",
+    "sqlalchemy[asyncio]>=2.0.30",
+    "stamina>=24.3.0",
+    "structlog>=24.4.0",
+]
+
+[project.optional-dependencies]
+nats = ["nats-py>=2.7.0"]
+temporal = ["temporalio>=1.7.0"]
+polars = ["polars>=1.9.0"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/tian_kernel"]

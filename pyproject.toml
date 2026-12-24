@@ -1,7 +1,7 @@
 [project]
 name = "ehs-admin-system"
-version = "0.1.0"
-description = "Enterprise Multi-Tenant IAM & Admin Platform"
+version = "0.2.0"
+description = "Enterprise Multi-Tenant Microkernel aPaaS Platform (Tian-Admin v2)"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = []
@@ -9,7 +9,15 @@ dependencies = []
 [dependency-groups]
 dev = [
     "tian-auth-sdk",
+    "tian-contracts",
+    "tian-kernel",
     "iam-service",
+    "form-service",
+    "workflow-service",
+    "scheduler-service",
+    "ai-service",
+    "iot-service",
+    "async-worker",
     "pytest>=8.3.0",
     "pytest-asyncio>=0.24.0",
     "httpx>=0.27.0",
@@ -24,12 +32,28 @@ package = false
 [tool.uv.workspace]
 members = [
     "libs/tian-auth-sdk",
+    "libs/tian-contracts",
+    "libs/tian-kernel",
     "services/iam-service",
+    "services/form-service",
+    "services/workflow-service",
+    "services/scheduler-service",
+    "services/ai-service",
+    "services/iot-service",
+    "services/async-worker",
 ]
 
 [tool.uv.sources]
 tian-auth-sdk = { workspace = true }
+tian-contracts = { workspace = true }
+tian-kernel = { workspace = true }
 iam-service = { workspace = true }
+form-service = { workspace = true }
+workflow-service = { workspace = true }
+scheduler-service = { workspace = true }
+ai-service = { workspace = true }
+iot-service = { workspace = true }
+async-worker = { workspace = true }
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

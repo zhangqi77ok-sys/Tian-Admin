@@ -886,6 +886,21 @@ async def _seed_lowcode_menus_and_templates(
                 sort_order=1,
             ),
         )
+    iot_btn_view = (
+        await session.execute(select(Menu).where(Menu.route_key == "iot_btn_view"))
+    ).scalar_one_or_none()
+    if iot_btn_view is None:
+        await container.menu_service.create_menu(
+            session,
+            MenuCreate(
+                parent_id=m_iot.id,
+                menu_type=MenuType.BUTTON,
+                title="查看设备",
+                route_key="iot_btn_view",
+                perm_code="iot:device:read",
+                sort_order=1,
+            ),
+        )
     # Also ensure existing tenants with TenantMenu rows gain access to these new generic menus
     new_menu_ids = {lc_dir.id, m_forms.id, m_wf.id, m_tasks.id, iot_dir.id, m_iot.id}
     # Ensure dedicated 资质管理 menu exists under 系统管理 for existing DBs

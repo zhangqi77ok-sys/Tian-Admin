@@ -1,13 +1,65 @@
 routes:
+  # Zero-downtime route cutover: Dynamic Forms -> form-service:8003
+  - id: form-service-cutover-route
+    name: form-service-via-dns
+    priority: 10
+    uri: /iam-api/api/v1/forms/*
+    upstream:
+      type: roundrobin
+      nodes:
+        "form-service:8003": 1
+    plugins:
+      proxy-rewrite:
+        regex_uri:
+          - "^/iam-api/(.*)"
+          - "/$1"
+      limit-count:
+        count: 1200
+        time_window: 60
+        key_type: var
+        key: remote_addr
+        rejected_code: 429
+      response-rewrite:
+        headers:
+          set:
+            X-Gateway: apache-apisix
+            X-Upstream-Service: form-service
+
+  # Zero-downtime route cutover: Approval Workflows -> workflow-service:8004
+  - id: workflow-service-cutover-route
+    name: workflow-service-via-dns
+    priority: 10
+    uri: /iam-api/api/v1/workflows/*
+    upstream:
+      type: roundrobin
+      nodes:
+        "workflow-service:8004": 1
+    plugins:
+      proxy-rewrite:
+        regex_uri:
+          - "^/iam-api/(.*)"
+          - "/$1"
+      limit-count:
+        count: 1200
+        time_window: 60
+        key_type: var
+        key: remote_addr
+        rejected_code: 429
+      response-rewrite:
+        headers:
+          set:
+            X-Gateway: apache-apisix
+            X-Upstream-Service: workflow-service
+
+  # Core IAM Control Plane -> iam-service:8001
   - id: iam-api-route
-    name: iam-service-via-nacos
+    name: iam-service-via-dns
+    priority: 1
     uri: /iam-api/*
     upstream:
       type: roundrobin
-      discovery_type: nacos
-      service_name: iam-service
-      discovery_args:
-        group_name: DEFAULT_GROUP
+      nodes:
+        "iam-service:8001": 1
     plugins:
       proxy-rewrite:
         regex_uri:
@@ -25,15 +77,50 @@ routes:
           set:
             X-Gateway: apache-apisix
 
+  # Distributed Cron Scheduler -> scheduler-service:8005
+  - id: scheduler-api-route
+    name: scheduler-service-via-dns
+    uri: /scheduler-api/*
+    upstream:
+      type: roundrobin
+      nodes:
+        "scheduler-service:8005": 1
+    plugins:
+      proxy-rewrite:
+        regex_uri:
+          - "^/scheduler-api/(.*)"
+          - "/$1"
+      response-rewrite:
+        headers:
+          set:
+            X-Gateway: apache-apisix
+
+  # Pluggable AI-Native Gateway -> ai-service:8006
+  - id: ai-api-route
+    name: ai-service-via-dns
+    uri: /ai-api/*
+    upstream:
+      type: roundrobin
+      nodes:
+        "ai-service:8006": 1
+    plugins:
+      proxy-rewrite:
+        regex_uri:
+          - "^/ai-api/(.*)"
+          - "/$1"
+      response-rewrite:
+        headers:
+          set:
+            X-Gateway: apache-apisix
+
+  # Pluggable IoT Vertical -> iot-service:8002
   - id: iot-api-route
-    name: iot-service-via-nacos
+    name: iot-service-via-dns
     uri: /iot-api/*
     upstream:
       type: roundrobin
-      discovery_type: nacos
-      service_name: iot-service
-      discovery_args:
-        group_name: DEFAULT_GROUP
+      nodes:
+        "iot-service:8002": 1
     plugins:
       proxy-rewrite:
         regex_uri:
@@ -51,6 +138,7 @@ routes:
           set:
             X-Gateway: apache-apisix
 
+  # Object Storage S3 Proxy -> rustfs:9000
   - id: storage-s3-route
     name: rustfs-s3-proxy
     uri: /s3/*

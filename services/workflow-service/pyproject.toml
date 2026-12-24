@@ -1,0 +1,20 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "workflow-service"
+version = "0.2.0"
+description = "Durable Approval Workflow Engine with Temporal compatibility, flat todo read-model, dynamic SoD, and ReBAC grants"
+requires-python = ">=3.12"
+dependencies = [
+    "tian-contracts",
+    "tian-kernel",
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.30.0",
+    "sqlalchemy[asyncio]>=2.0.30",
+    "pydantic>=2.9.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/workflow_service"]

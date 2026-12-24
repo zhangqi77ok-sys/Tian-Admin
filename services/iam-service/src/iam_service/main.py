@@ -30,6 +30,7 @@ from iam_service.api import (
     internal_router,
     menu_router,
     org_router,
+    platform_router,
     position_router,
     rbac_router,
     storage_router,
@@ -122,6 +123,18 @@ def create_app(
     app.state.settings = cfg
     app.state.snapshot_provider = container.snapshot_provider
 
+    # v2 Microkernel control-plane registries (hot-reload config, dynamic storage topology, L2 plugins)
+    from tian_kernel.config_center import DistributedConfigCenter
+    from tian_kernel.messaging import InMemoryEventBroker
+    from tian_kernel.plugins import ModulePluginRegistry
+    from tian_kernel.storage_router import DynamicEngineRegistry, StorageTopologyRouter
+
+    kernel_broker = InMemoryEventBroker()
+    app.state.kernel_broker = kernel_broker
+    app.state.config_center = DistributedConfigCenter(broker=kernel_broker)
+    app.state.storage_router = StorageTopologyRouter(DynamicEngineRegistry(default_engine=db.engine))
+    app.state.plugin_registry = ModulePluginRegistry(broker=kernel_broker)
+
     # TracingMiddleware runs inside CORSMiddleware so CORS headers & exposed trace headers
     # are present on every response (including 4xx/5xx errors and OPTIONS preflights).
     app.add_middleware(
@@ -149,6 +162,10 @@ def create_app(
     async def healthz() -> dict[str, str]:
         return {"status": "ok", "service": cfg.service_name}
 
+    @app.get("/readyz", tags=["health"])
+    async def readyz() -> dict[str, str]:
+        return {"status": "ready", "service": cfg.service_name}
+
     app.include_router(tenant_router)
     app.include_router(org_router)
     app.include_router(auth_router)
@@ -164,6 +181,7 @@ def create_app(
     app.include_router(form_router)
     app.include_router(workflow_router)
     app.include_router(storage_router)
+    app.include_router(platform_router)
 
     return app
 

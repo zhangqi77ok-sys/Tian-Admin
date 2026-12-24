@@ -9,6 +9,8 @@ description = "Tian-Admin multi-tenant IAM control-plane microservice"
 requires-python = ">=3.12"
 dependencies = [
     "tian-auth-sdk",
+    "tian-contracts",
+    "tian-kernel",
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.30.0",
     "sqlalchemy>=2.0.30",

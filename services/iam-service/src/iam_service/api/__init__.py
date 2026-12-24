@@ -9,6 +9,7 @@ from iam_service.api.governance_router import router as governance_router
 from iam_service.api.internal_router import router as internal_router
 from iam_service.api.menu_router import router as menu_router
 from iam_service.api.org_router import router as org_router
+from iam_service.api.platform_router import router as platform_router
 from iam_service.api.position_router import router as position_router
 from iam_service.api.rbac_router import router as rbac_router
 from iam_service.api.storage_router import router as storage_router
@@ -26,6 +27,7 @@ __all__ = [
     "internal_router",
     "menu_router",
     "org_router",
+    "platform_router",
     "position_router",
     "rbac_router",
     "storage_router",
