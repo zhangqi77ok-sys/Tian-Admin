@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import time
+from collections import OrderedDict
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -36,37 +37,81 @@ _mqtt_worker: MQTTTelemetryWorker | None = None
 
 
 class _IoTMetadataCache:
-    """Short-TTL in-memory metadata cache eliminating hot-path SELECT queries."""
+    """Scalable multi-tenant metadata cache: small plugin/product TTL + bounded lazy LRU for active devices."""
 
-    def __init__(self, ttl_seconds: float = 10.0) -> None:
-        self.ttl_seconds = ttl_seconds
-        self._expires_at = 0.0
+    def __init__(
+        self,
+        *,
+        catalog_ttl_seconds: float = 30.0,
+        device_ttl_seconds: float = 60.0,
+        max_devices: int = 50_000,
+    ) -> None:
+        self.catalog_ttl = catalog_ttl_seconds
+        self.device_ttl = device_ttl_seconds
+        self.max_devices = max_devices
+        self._catalog_expires_at = 0.0
         self.plugins: dict[str, tuple[str, str]] = {}  # code -> (package_path, entry_point)
-        self.devices: dict[str, tuple[str, str | None]] = {}  # device_code -> (id, product_id)
         self.products: dict[str, dict[str, Any]] = {}  # product_id -> tsl_schema
+        # device_code -> (device_id, tenant_id, product_id, expires_at)
+        self._devices: OrderedDict[str, tuple[str, str | None, str | None, float]] = OrderedDict()
         self._lock = asyncio.Lock()
 
     def invalidate(self) -> None:
-        self._expires_at = 0.0
+        self._catalog_expires_at = 0.0
+        self._devices.clear()
 
-    async def ensure_fresh(self) -> None:
-        if time.monotonic() < self._expires_at:
+    async def ensure_catalog(self) -> None:
+        if time.monotonic() < self._catalog_expires_at:
             return
         async with self._lock:
-            if time.monotonic() < self._expires_at:
+            if time.monotonic() < self._catalog_expires_at:
                 return
             async with SessionLocal() as sess:
                 p_rows = (
                     await sess.execute(select(IoTPlugin).where(IoTPlugin.status == "ENABLED"))
                 ).scalars().all()
-                d_rows = (await sess.execute(select(IoTDevice))).scalars().all()
                 pr_rows = (await sess.execute(select(IoTProduct))).scalars().all()
             self.plugins = {
                 p.plugin_code: (p.package_path, p.entry_point) for p in p_rows if p.package_path
             }
-            self.devices = {d.device_code: (d.id, d.product_id) for d in d_rows}
             self.products = {p.id: (p.tsl_schema or {}) for p in pr_rows}
-            self._expires_at = time.monotonic() + self.ttl_seconds
+            self._catalog_expires_at = time.monotonic() + self.catalog_ttl
+
+    async def get_devices_batch(self, codes: set[str]) -> dict[str, tuple[str, str | None, str | None]]:
+        """Resolve device_code -> (device_id, tenant_id, product_id) via bounded LRU + batched SQL miss fill."""
+        now = time.monotonic()
+        found: dict[str, tuple[str, str | None, str | None]] = {}
+        missing: list[str] = []
+
+        for code in codes:
+            entry = self._devices.get(code)
+            if entry is not None and entry[3] > now:
+                self._devices.move_to_end(code)
+                found[code] = (entry[0], entry[1], entry[2])
+            else:
+                missing.append(code)
+
+        if missing:
+            async with SessionLocal() as sess:
+                rows = (
+                    await sess.execute(
+                        select(
+                            IoTDevice.device_code,
+                            IoTDevice.id,
+                            IoTDevice.tenant_id,
+                            IoTDevice.product_id,
+                        ).where(IoTDevice.device_code.in_(missing))
+                    )
+                ).all()
+            exp = time.monotonic() + self.device_ttl
+            for code, dev_id, tenant_id, prod_id in rows:
+                self._devices[code] = (dev_id, tenant_id, prod_id, exp)
+                self._devices.move_to_end(code)
+                found[code] = (dev_id, tenant_id, prod_id)
+                if len(self._devices) > self.max_devices:
+                    self._devices.popitem(last=False)
+
+        return found
 
 
 class _TelemetryBatchWriter:
@@ -148,7 +193,7 @@ class _TelemetryBatchWriter:
                 await asyncio.sleep(0.1)
 
 
-_meta_cache = _IoTMetadataCache(ttl_seconds=10.0)
+_meta_cache = _IoTMetadataCache(catalog_ttl_seconds=30.0, device_ttl_seconds=60.0, max_devices=50_000)
 _batch_writer = _TelemetryBatchWriter(flush_interval=0.1, max_batch_rows=2000)
 
 
@@ -892,20 +937,32 @@ async def delete_product(
 # ---------- Devices & Telemetry ----------
 @app.get("/api/v1/iot/devices", response_model=list[DeviceOut])
 async def list_devices(
+    request: Request,
+    tenant_id: str | None = Query(default=None),
     keyword: str | None = Query(default=None),
     status_filter: str | None = Query(default=None, alias="status"),
     protocol: str | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     session: AsyncSession = Depends(get_session),
 ) -> list[DeviceOut]:
+    effective_tid = tenant_id or request.headers.get("X-Tenant-Id") or None
     stmt = select(IoTDevice).order_by(desc(IoTDevice.created_at))
+    if effective_tid:
+        stmt = stmt.where(IoTDevice.tenant_id == effective_tid)
     if status_filter:
         stmt = stmt.where(IoTDevice.status == status_filter)
     if protocol:
         stmt = stmt.where(IoTDevice.protocol == protocol)
+    if keyword and keyword.strip():
+        pat = f"%{keyword.strip()}%"
+        stmt = stmt.where(
+            IoTDevice.device_code.ilike(pat)
+            | IoTDevice.name.ilike(pat)
+            | IoTDevice.location.ilike(pat)
+        )
+    stmt = stmt.limit(limit).offset(offset)
     rows = list((await session.execute(stmt)).scalars().all())
-    if keyword:
-        kw = keyword.strip().lower()
-        rows = [d for d in rows if kw in f"{d.device_code} {d.name} {d.location or ''}".lower()]
     return [_dev_out(d) for d in rows]
 
 
@@ -1014,18 +1071,36 @@ async def report_telemetry(
 
 @app.get("/api/v1/iot/telemetry", response_model=list[TelemetryOut])
 async def list_telemetry(
+    request: Request,
+    tenant_id: str | None = Query(default=None),
     device_id: str | None = Query(default=None),
     alarm_only: bool = Query(default=False),
     limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     session: AsyncSession = Depends(get_session),
 ) -> list[TelemetryOut]:
-    stmt = select(IoTTelemetry).order_by(desc(IoTTelemetry.recorded_at)).limit(limit)
+    effective_tid = tenant_id or request.headers.get("X-Tenant-Id") or None
+    stmt = select(IoTTelemetry).order_by(desc(IoTTelemetry.recorded_at))
+    if effective_tid:
+        stmt = stmt.join(IoTDevice, IoTDevice.id == IoTTelemetry.device_id).where(
+            IoTDevice.tenant_id == effective_tid
+        )
     if device_id:
         stmt = stmt.where(IoTTelemetry.device_id == device_id)
     if alarm_only:
         stmt = stmt.where(IoTTelemetry.is_alarm.is_(True))
-    rows = list((await session.execute(stmt)).scalars().all())
-    devs = {d.id: (d.device_code, d.name) for d in (await session.execute(select(IoTDevice))).scalars().all()}
+    rows = list((await session.execute(stmt.limit(limit).offset(offset))).scalars().all())
+    row_dev_ids = {r.device_id for r in rows}
+    devs: dict[str, tuple[str, str]] = {}
+    if row_dev_ids:
+        dev_rows = (
+            await session.execute(
+                select(IoTDevice.id, IoTDevice.device_code, IoTDevice.name).where(
+                    IoTDevice.id.in_(row_dev_ids)
+                )
+            )
+        ).all()
+        devs = {did: (dcode, dname) for did, dcode, dname in dev_rows}
     return [
         TelemetryOut(
             id=r.id,
@@ -1047,13 +1122,14 @@ async def list_telemetry(
 async def ingest_via_plugin(
     plugin_code: str,
     raw_payload: dict[str, Any],
+    request: Request,
 ) -> dict[str, Any]:
-    """High-throughput plugin decode + async micro-batch telemetry & coalesced shadow ingestion."""
-    await _meta_cache.ensure_fresh()
+    """Multi-tenant high-throughput plugin decode + bounded LRU cache + async micro-batch writer."""
+    await _meta_cache.ensure_catalog()
     plugin_meta = _meta_cache.plugins.get(plugin_code)
     if plugin_meta is None:
         _meta_cache.invalidate()
-        await _meta_cache.ensure_fresh()
+        await _meta_cache.ensure_catalog()
         plugin_meta = _meta_cache.plugins.get(plugin_code)
     if plugin_meta is None:
         raise HTTPException(status_code=404, detail=f"启用中的协议插件「{plugin_code}」不存在")
@@ -1066,10 +1142,22 @@ async def ingest_via_plugin(
         raise HTTPException(status_code=422, detail=f"插件解码失败: {exc}") from exc
 
     records = decoded if isinstance(decoded, list) else [decoded]
+    codes = {
+        str(r.get("device_code", "")).strip()
+        for r in records
+        if isinstance(r, dict) and r.get("device_code")
+    }
+    if not codes:
+        return {"plugin_code": plugin_code, "devices_processed": 0, "metrics_written": 0, "alarms": 0}
+
+    dev_map = await _meta_cache.get_devices_batch(codes)
+    scoped_tenant_id = request.headers.get("X-Tenant-Id") or None
+
     now = datetime.now(UTC)
     devices_processed = 0
     metrics_written = 0
     alarms = 0
+    rejected_cross_tenant = 0
     rows_to_insert: list[dict[str, Any]] = []
     shadow_updates: dict[str, tuple[dict[str, Any], str, datetime]] = {}
 
@@ -1077,10 +1165,14 @@ async def ingest_via_plugin(
         if not isinstance(item, dict):
             continue
         code = str(item.get("device_code", "")).strip()
-        dev_info = _meta_cache.devices.get(code)
+        dev_info = dev_map.get(code)
         if dev_info is None:
             continue
-        dev_id, prod_id = dev_info
+        dev_id, dev_tenant_id, prod_id = dev_info
+        # Multi-tenant anti-spoofing guard: reject cross-tenant writes when X-Tenant-Id is asserted
+        if scoped_tenant_id and dev_tenant_id and dev_tenant_id != scoped_tenant_id:
+            rejected_cross_tenant += 1
+            continue
         props = item.get("properties") or {}
         if not isinstance(props, dict):
             continue
@@ -1098,7 +1190,7 @@ async def ingest_via_plugin(
                     "metric_value": str(v),
                     "unit": unit,
                     "is_alarm": alarm,
-                    "payload_json": {"plugin": plugin_code},
+                    "payload_json": {"plugin": plugin_code, "tenant_id": dev_tenant_id},
                     "recorded_at": now,
                 }
             )
@@ -1114,4 +1206,5 @@ async def ingest_via_plugin(
         "devices_processed": devices_processed,
         "metrics_written": metrics_written,
         "alarms": alarms,
+        "rejected_cross_tenant": rejected_cross_tenant,
     }
