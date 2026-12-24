@@ -1,0 +1,17 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "async-worker"
+version = "0.2.0"
+description = "Tenant-fair async worker pool: Taskiq fair scheduling, streaming exports, Outbox relay, and RAG chunking"
+requires-python = ">=3.12"
+dependencies = [
+    "tian-contracts",
+    "tian-kernel",
+    "pydantic>=2.9.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/async_worker"]

@@ -1,0 +1,19 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "scheduler-service"
+version = "0.2.0"
+description = "Distributed Cron Scheduler with lease locks, Temporal Schedules compatibility, and multi-tenant fan-out"
+requires-python = ">=3.12"
+dependencies = [
+    "tian-contracts",
+    "tian-kernel",
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.30.0",
+    "pydantic>=2.9.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/scheduler_service"]
