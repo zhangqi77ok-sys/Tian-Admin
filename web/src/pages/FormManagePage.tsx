@@ -15,7 +15,9 @@ import {
   DollarSign,
   Eye,
   FilePlus2,
+  GripVertical,
   Hash,
+  Heading,
   List,
   ListChecks,
   Play,
@@ -27,6 +29,7 @@ import {
   Trash2,
   Type,
   Users,
+  Zap,
 } from 'lucide-react';
 import { ModalDialog } from '../components/ModalDialog';
 import { Button } from '../components/ui/Button';
@@ -34,8 +37,17 @@ import { ProTable, type ProColumn } from '../components/ui/ProTable';
 import { SearchCard } from '../components/ui/SearchCard';
 import { StatusTag } from '../components/ui/StatusTag';
 import { buildIndentedTenantOptions } from '../components/ui/TenantTree';
+import { toast } from '../components/ui/Toast';
 import { useApp } from '../context/AppContext';
 import { apiClient } from '../lib/apiClient';
+import {
+  applyResponseMappings,
+  buildActionBody,
+  interpolateTemplate,
+  isSafeInternalApiUrl,
+  type ApiActionMethod,
+  type FormApiActionConfig,
+} from '../lib/formActions';
 import type { DepartmentOut, TenantOut, UserOut } from '../types/api';
 
 type WidgetKind =
@@ -51,7 +63,9 @@ type WidgetKind =
   | 'date'
   | 'date_range'
   | 'checkbox'
-  | 'subtable';
+  | 'subtable'
+  | 'section'
+  | 'action_button';
 
 type DataSourceMode = 'static' | 'dict' | 'api';
 type ColSpan = 12 | 6 | 4;
@@ -88,6 +102,7 @@ interface DesignerField {
   patternMessage?: string;
   subColumns?: string[];
   linkage?: LinkageRule;
+  apiAction?: FormApiActionConfig;
 }
 
 interface FormDefinition {
@@ -157,6 +172,8 @@ const WIDGET_PALETTE: {
   { kind: 'date_range', label: '日期范围', desc: '开始 ~ 结束日期', icon: CalendarRange },
   { kind: 'checkbox', label: '确认开关', desc: '是/否勾选确认', icon: CheckSquare },
   { kind: 'subtable', label: '明细子表', desc: '多行动态明细录入', icon: Table2 },
+  { kind: 'section', label: '分组标题', desc: '表单区块分隔标题', icon: Heading },
+  { kind: 'action_button', label: '动作按钮', desc: '点击调用接口并回填', icon: Zap },
 ];
 
 function evalLinkage(rule: LinkageRule | undefined, values: Record<string, unknown>): boolean {
@@ -226,8 +243,9 @@ function fieldsToSchemas(fields: DesignerField[]) {
       options: f.options,
       patternMessage: f.patternMessage,
       subColumns: f.subColumns,
-      required: f.required,
+      required: f.kind === 'section' || f.kind === 'action_button' ? false : f.required,
       linkage: f.linkage,
+      apiAction: f.apiAction,
     };
   }
 
@@ -260,6 +278,8 @@ function schemasToFields(def: FormDefinition): DesignerField[] {
         'date_range',
         'checkbox',
         'subtable',
+        'section',
+        'action_button',
       ].includes(comp)
     ) {
       kind = comp as WidgetKind;
@@ -297,6 +317,7 @@ function schemasToFields(def: FormDefinition): DesignerField[] {
       patternMessage: String(ui.patternMessage || ''),
       subColumns: Array.isArray(ui.subColumns) ? (ui.subColumns as string[]) : ['项目名称', '数量', '金额'],
       linkage: (ui.linkage as LinkageRule | undefined) ?? undefined,
+      apiAction: (ui.apiAction as FormApiActionConfig | undefined) ?? undefined,
     };
   });
 }
@@ -393,10 +414,55 @@ const FormilySchemaRenderer: React.FC<{
     }
   }, [def.id]);
 
+  const [runningActionKey, setRunningActionKey] = useState<string | null>(null);
+  const { session, currentUser } = useApp();
+
+  const executeFieldApiAction = useCallback(
+    async (fieldName: string, action: FormApiActionConfig, currentValues: Record<string, unknown>) => {
+      if (!action.url?.trim()) return;
+      const ctx = {
+        form: currentValues,
+        tenant: { id: session?.effective_tenant_id || def.tenant_id, root_id: session?.root_tenant_id || def.tenant_id },
+        user: { id: currentUser?.id || '', username: currentUser?.username || '' },
+      };
+      const resolvedUrl = interpolateTemplate(action.url, ctx, { encodeUrl: true });
+      if (!isSafeInternalApiUrl(resolvedUrl)) {
+        toast.error('仅允许调用平台内部网关接口（/iam-api、/iot-api、/ai-api 等）');
+        return;
+      }
+      setRunningActionKey(fieldName);
+      try {
+        const payload = action.method !== 'GET' ? buildActionBody(action.bodyTemplate, ctx) : undefined;
+        const res = await apiClient.request<unknown>(resolvedUrl, {
+          method: action.method,
+          body: payload,
+        });
+        const patch = applyResponseMappings(res.data, action.mappings || []);
+        if (Object.keys(patch).length > 0) {
+          setLiveValues((prev) => ({ ...prev, ...patch }));
+          for (const [k, v] of Object.entries(patch)) {
+            form.setValuesIn(k, v);
+          }
+        }
+        toast.success(action.successMessage?.trim() || '接口调用成功');
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : '接口调用失败');
+      } finally {
+        setRunningActionKey(null);
+      }
+    },
+    [currentUser?.id, currentUser?.username, def.tenant_id, form, session?.effective_tenant_id, session?.root_tenant_id]
+  );
+
   const setVal = (name: string, val: unknown) => {
     setValidationError(null);
-    setLiveValues((prev) => ({ ...prev, [name]: val }));
+    const nextValues = { ...liveValues, [name]: val };
+    setLiveValues(nextValues);
     form.setValuesIn(name, val);
+    const fieldAction = uiFields[name]?.apiAction as FormApiActionConfig | undefined;
+    if (fieldAction?.enabled && fieldAction.url?.trim() && String(uiFields[name]?.component) !== 'action_button') {
+      void executeFieldApiAction(name, fieldAction, nextValues);
+    }
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -452,6 +518,32 @@ const FormilySchemaRenderer: React.FC<{
             ui.dataSourceMode === 'dict' || ui.dataSourceMode === 'api'
               ? remoteOpts[name] ?? []
               : ((ui.options as string[]) ?? (meta.enum as string[]) ?? []).map((o) => ({ label: o, value: o }));
+
+          if (comp === 'section') {
+            return (
+              <div key={name} className="col-span-12 border-b border-slate-200 pt-2 pb-1.5 text-[13px] font-semibold text-slate-800">
+                {label}
+              </div>
+            );
+          }
+          if (comp === 'action_button') {
+            const btnAction = ui.apiAction as FormApiActionConfig | undefined;
+            return (
+              <div key={name} className={`${spanClass} flex items-end pt-1`}>
+                <Button
+                  type="button"
+                  variant="primary"
+                  icon={<Zap className="h-3.5 w-3.5" />}
+                  loading={runningActionKey === name}
+                  onClick={() => {
+                    if (btnAction) void executeFieldApiAction(name, btnAction, liveValues);
+                  }}
+                >
+                  {label}
+                </Button>
+              </div>
+            );
+          }
 
           return (
             <Field
@@ -769,19 +861,37 @@ export const FormManagePage: React.FC = () => {
     setSubTab('designer');
   };
 
-  const addWidget = (kind: WidgetKind) => {
-    const idx = designerFields.length + 1;
+  const [dragState, setDragState] = useState<
+    { type: 'palette'; kind: WidgetKind } | { type: 'canvas'; id: string } | null
+  >(null);
+  const [dropTargetIdx, setDropTargetIdx] = useState<number | null>(null);
+  const [apiTestLoading, setApiTestLoading] = useState(false);
+  const [apiTestPreview, setApiTestPreview] = useState<string | null>(null);
+
+  const buildNewWidget = (kind: WidgetKind, idx: number): DesignerField => {
     const meta = WIDGET_PALETTE.find((w) => w.kind === kind)!;
-    const item: DesignerField = {
-      id: `f_${Date.now().toString(36)}`,
+    return {
+      id: `f_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
       key: `${kind}_${idx}`,
-      title: `${meta.label}${idx}`,
+      title: kind === 'action_button' ? '调用接口' : kind === 'section' ? '分组标题' : `${meta.label}${idx}`,
       kind,
       required: false,
-      placeholder: ['select', 'radio', 'multi_select', 'date', 'date_range', 'checkbox', 'user_select', 'dept_select', 'subtable'].includes(kind)
+      placeholder: [
+        'select',
+        'radio',
+        'multi_select',
+        'date',
+        'date_range',
+        'checkbox',
+        'user_select',
+        'dept_select',
+        'subtable',
+        'section',
+        'action_button',
+      ].includes(kind)
         ? ''
         : `请输入${meta.label}`,
-      colSpan: kind === 'textarea' || kind === 'subtable' || kind === 'date_range' ? 12 : 6,
+      colSpan: kind === 'textarea' || kind === 'subtable' || kind === 'date_range' || kind === 'section' ? 12 : 6,
       dataSourceMode: 'static',
       dictTypeCode: '',
       apiUrl: '',
@@ -790,9 +900,65 @@ export const FormManagePage: React.FC = () => {
       options: ['select', 'radio', 'multi_select'].includes(kind) ? ['选项一', '选项二'] : [],
       subColumns: kind === 'subtable' ? ['项目名称', '数量', '金额'] : undefined,
       min: kind === 'amount' || kind === 'number' ? 0 : undefined,
+      apiAction:
+        kind === 'action_button'
+          ? { enabled: true, method: 'GET', url: '/iam-api/api/v1/users', mappings: [], successMessage: '调用成功' }
+          : undefined,
     };
-    setDesignerFields((prev) => [...prev, item]);
+  };
+
+  const addWidget = (kind: WidgetKind, insertAt?: number) => {
+    const item = buildNewWidget(kind, designerFields.length + 1);
+    setDesignerFields((prev) => {
+      if (insertAt === undefined || insertAt < 0 || insertAt >= prev.length) {
+        return [...prev, item];
+      }
+      const next = [...prev];
+      next.splice(insertAt, 0, item);
+      return next;
+    });
     setSelectedFieldId(item.id);
+  };
+
+  const reorderFieldTo = (sourceId: string, targetIdx: number) => {
+    setDesignerFields((prev) => {
+      const fromIdx = prev.findIndex((f) => f.id === sourceId);
+      if (fromIdx < 0 || fromIdx === targetIdx) return prev;
+      const copy = [...prev];
+      const [moved] = copy.splice(fromIdx, 1);
+      copy.splice(targetIdx, 0, moved);
+      return copy;
+    });
+  };
+
+  const handleTestFieldAction = async (action: FormApiActionConfig) => {
+    if (!action.url?.trim()) {
+      toast.error('请先填写接口路径');
+      return;
+    }
+    const sampleForm: Record<string, unknown> = {};
+    for (const f of designerFields) {
+      sampleForm[f.key] = f.defaultValue ?? '';
+    }
+    const ctx = { form: sampleForm, tenant: { id: tenantId }, user: { id: session?.user_id || '' } };
+    const resolvedUrl = interpolateTemplate(action.url, ctx, { encodeUrl: true });
+    if (!isSafeInternalApiUrl(resolvedUrl)) {
+      toast.error('仅允许测试平台内部网关接口（/iam-api、/iot-api、/ai-api 等）');
+      return;
+    }
+    setApiTestLoading(true);
+    try {
+      const body = action.method !== 'GET' ? buildActionBody(action.bodyTemplate, ctx) : undefined;
+      const res = await apiClient.request<unknown>(resolvedUrl, { method: action.method, body });
+      const mapped = applyResponseMappings(res.data, action.mappings || []);
+      setApiTestPreview(JSON.stringify({ mapped_fields: mapped, raw_response: res.data }, null, 2));
+      toast.success('接口测试成功');
+    } catch (err) {
+      setApiTestPreview(err instanceof Error ? err.message : '调用失败');
+      toast.error('接口测试失败');
+    } finally {
+      setApiTestLoading(false);
+    }
   };
 
   const updateSelectedField = (patch: Partial<DesignerField>) => {
@@ -1168,9 +1334,9 @@ export const FormManagePage: React.FC = () => {
           </div>
 
           <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-12">
-            {/* Left Palette (13 Enterprise Controls) */}
-            <div className="ant-card max-h-[640px] overflow-y-auto p-3 lg:col-span-3">
-              <div className="mb-2.5 text-xs font-semibold text-black/75">组件库（13 类控件）</div>
+            {/* Left Palette (Draggable Building Blocks) */}
+            <div className="ant-card max-h-[660px] overflow-y-auto p-3 lg:col-span-3">
+              <div className="mb-2.5 text-xs font-semibold text-slate-700">积木组件库</div>
               <div className="grid grid-cols-1 gap-1.5">
                 {WIDGET_PALETTE.map((w) => {
                   const Icon = w.icon;
@@ -1178,76 +1344,162 @@ export const FormManagePage: React.FC = () => {
                     <button
                       key={w.kind}
                       type="button"
+                      draggable
+                      onDragStart={(e) => {
+                        e.dataTransfer.effectAllowed = 'copy';
+                        e.dataTransfer.setData('text/plain', w.kind);
+                        setDragState({ type: 'palette', kind: w.kind });
+                      }}
+                      onDragEnd={() => {
+                        setDragState(null);
+                        setDropTargetIdx(null);
+                      }}
                       onClick={() => addWidget(w.kind)}
-                      className="tian-card-hover flex items-center gap-2.5 rounded-lg border border-[#ebeef5] bg-[#fafbfc] px-2.5 py-1.5 text-left transition hover:border-[var(--brand-primary)] hover:bg-[var(--brand-primary-soft)]"
+                      className="tian-card-hover flex cursor-grab items-center gap-2.5 rounded-lg border border-slate-200/80 bg-slate-50/70 px-2.5 py-1.5 text-left active:cursor-grabbing hover:border-[var(--brand-primary)] hover:bg-[var(--brand-primary-soft)]"
                     >
-                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-white text-[var(--brand-primary)] shadow-sm">
+                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-white text-[var(--brand-primary)] shadow-xs">
                         <Icon className="h-3.5 w-3.5" />
                       </span>
                       <div className="min-w-0">
-                        <div className="text-xs font-medium text-black/85">{w.label}</div>
-                        <div className="truncate text-[10px] text-black/45">{w.desc}</div>
+                        <div className="text-xs font-medium text-slate-800">{w.label}</div>
+                        <div className="truncate text-[10px] text-slate-400">{w.desc}</div>
                       </div>
-                      <Plus className="ml-auto h-3.5 w-3.5 text-black/30" />
+                      <GripVertical className="ml-auto h-3.5 w-3.5 text-slate-300" />
                     </button>
                   );
                 })}
               </div>
             </div>
 
-            {/* Center Canvas */}
-            <div className="ant-card min-h-[520px] p-4 lg:col-span-6">
+            {/* Center Canvas (Drag-to-Insert & Drag-to-Reorder) */}
+            <div
+              className="ant-card min-h-[540px] p-4 lg:col-span-6"
+              onDragOver={(e) => {
+                if (!dragState) return;
+                e.preventDefault();
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                if (dragState?.type === 'palette') {
+                  addWidget(dragState.kind);
+                }
+                setDragState(null);
+                setDropTargetIdx(null);
+              }}
+            >
               {designerMode === 'json' ? (
-                <pre className="h-[500px] overflow-auto rounded-lg bg-[#0f172a] p-4 font-mono text-xs text-sky-100">
+                <pre className="h-[520px] overflow-auto rounded-lg bg-[#0f172a] p-4 font-mono text-xs text-sky-100">
                   {JSON.stringify(liveSchemas, null, 2)}
                 </pre>
               ) : (
                 <div className="space-y-2.5">
-                  <div className="flex items-center justify-between border-b border-[#f0f0f0] pb-2">
-                    <span className="text-xs font-semibold text-black/75">表单画布（{designerFields.length} 个字段）</span>
-                    <span className="text-[11px] text-black/45">点击字段配置校验、数据源与联动</span>
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                    <span className="text-xs font-semibold text-slate-700">画布（{designerFields.length}）</span>
                   </div>
                   <div className="grid grid-cols-12 gap-2.5">
                     {designerFields.map((f, idx) => {
                       const active = f.id === selectedFieldId;
-                      const colCls = f.colSpan === 4 ? 'col-span-12 sm:col-span-4' : f.colSpan === 6 ? 'col-span-12 sm:col-span-6' : 'col-span-12';
+                      const isDropHere = dropTargetIdx === idx;
+                      const colCls =
+                        f.colSpan === 4 ? 'col-span-12 sm:col-span-4' : f.colSpan === 6 ? 'col-span-12 sm:col-span-6' : 'col-span-12';
                       return (
                         <div
                           key={f.id}
-                          onClick={() => setSelectedFieldId(f.id)}
+                          draggable
+                          onDragStart={(e) => {
+                            e.stopPropagation();
+                            e.dataTransfer.effectAllowed = 'move';
+                            e.dataTransfer.setData('text/plain', f.id);
+                            setDragState({ type: 'canvas', id: f.id });
+                          }}
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            if (dropTargetIdx !== idx) setDropTargetIdx(idx);
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            if (dragState?.type === 'palette') {
+                              addWidget(dragState.kind, idx);
+                            } else if (dragState?.type === 'canvas') {
+                              reorderFieldTo(dragState.id, idx);
+                            }
+                            setDragState(null);
+                            setDropTargetIdx(null);
+                          }}
+                          onDragEnd={() => {
+                            setDragState(null);
+                            setDropTargetIdx(null);
+                          }}
+                          onClick={() => {
+                            setSelectedFieldId(f.id);
+                            setApiTestPreview(null);
+                          }}
                           className={`${colCls} group cursor-pointer rounded-lg border p-2.5 transition ${
-                            active
-                              ? 'border-[var(--brand-primary)] bg-[var(--brand-primary-soft)]/45 ring-2 ring-[var(--brand-primary)]/15'
-                              : 'border-[#eef0f4] bg-white hover:border-black/20'
+                            isDropHere
+                              ? 'border-2 border-dashed border-blue-500 bg-blue-50/60'
+                              : active
+                                ? 'border-[var(--brand-primary)] bg-[var(--brand-primary-soft)]/45 ring-2 ring-[var(--brand-primary)]/15'
+                                : 'border-slate-200/80 bg-white hover:border-slate-300'
                           }`}
                         >
-                          <div className="mb-1 flex items-center justify-between gap-1">
+                          <div className="mb-1.5 flex items-center justify-between gap-1">
                             <div className="flex flex-wrap items-center gap-1">
-                              <span className={`text-xs font-medium text-black/82 ${f.required ? 'tian-required' : ''}`}>
+                              <GripVertical className="h-3.5 w-3.5 cursor-grab text-slate-300 group-hover:text-slate-500" />
+                              <span className={`text-xs font-medium text-slate-800 ${f.required ? 'tian-required' : ''}`}>
                                 {f.title}
                               </span>
+                              {f.apiAction?.enabled && <StatusTag tone="blue">API</StatusTag>}
                               {f.linkage?.sourceKey && <StatusTag tone="purple">联动</StatusTag>}
-                              {f.pattern && <StatusTag tone="cyan">正则</StatusTag>}
                               {f.kind === 'subtable' && <StatusTag tone="gold">子表</StatusTag>}
                             </div>
                             <div className="flex items-center gap-0.5 opacity-75 group-hover:opacity-100">
+                              {([4, 6, 12] as ColSpan[]).map((sp) => (
+                                <button
+                                  key={sp}
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setDesignerFields((prev) =>
+                                      prev.map((item) => (item.id === f.id ? { ...item, colSpan: sp } : item))
+                                    );
+                                  }}
+                                  className={`rounded px-1 py-0.5 text-[10px] ${
+                                    f.colSpan === sp ? 'bg-blue-600 text-white' : 'text-slate-400 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  {sp === 4 ? '1/3' : sp === 6 ? '1/2' : '整行'}
+                                </button>
+                              ))}
                               <button type="button" disabled={idx === 0} onClick={(e) => { e.stopPropagation(); moveField(f.id, -1); }} className="rounded p-1 hover:bg-black/5 disabled:opacity-25"><ArrowUp className="h-3 w-3" /></button>
                               <button type="button" disabled={idx === designerFields.length - 1} onClick={(e) => { e.stopPropagation(); moveField(f.id, 1); }} className="rounded p-1 hover:bg-black/5 disabled:opacity-25"><ArrowDown className="h-3 w-3" /></button>
                               <button type="button" onClick={(e) => { e.stopPropagation(); duplicateField(f); }} className="rounded p-1 hover:bg-black/5"><Copy className="h-3 w-3" /></button>
                               <button type="button" onClick={(e) => { e.stopPropagation(); removeField(f.id); }} className="rounded p-1 text-rose-500 hover:bg-rose-50"><Trash2 className="h-3 w-3" /></button>
                             </div>
                           </div>
-                          <div className="rounded border border-[#e5e7eb] bg-[#fafbfc] px-2.5 py-1.5 text-[11px] text-black/40">
-                            {f.kind === 'subtable'
-                              ? `明细列：${(f.subColumns ?? []).join(' | ')}`
-                              : f.kind === 'user_select'
-                                ? '下拉选择系统用户'
-                                : f.kind === 'dept_select'
-                                  ? '下拉选择组织部门'
-                                  : f.kind === 'date_range'
-                                    ? '开始日期 ~ 结束日期'
-                                    : f.placeholder || `${WIDGET_PALETTE.find((w) => w.kind === f.kind)?.label}`}
-                          </div>
+                          {f.kind === 'section' ? (
+                            <div className="border-b-2 border-slate-200 py-1 text-xs font-semibold text-slate-600">
+                              {f.title}
+                            </div>
+                          ) : f.kind === 'action_button' ? (
+                            <div className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1 text-xs font-medium text-white">
+                              <Zap className="h-3 w-3" />
+                              {f.title}
+                            </div>
+                          ) : (
+                            <div className="rounded border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 text-[11px] text-slate-400">
+                              {f.kind === 'subtable'
+                                ? `明细列：${(f.subColumns ?? []).join(' | ')}`
+                                : f.kind === 'user_select'
+                                  ? '系统用户'
+                                  : f.kind === 'dept_select'
+                                    ? '组织部门'
+                                    : f.kind === 'date_range'
+                                      ? '开始 ~ 结束日期'
+                                      : f.placeholder || `${WIDGET_PALETTE.find((w) => w.kind === f.kind)?.label}`}
+                            </div>
+                          )}
                         </div>
                       );
                     })}
@@ -1445,6 +1697,150 @@ export const FormManagePage: React.FC = () => {
                       </>
                     )}
                   </div>
+
+                  {/* API Action & Response Auto-Fill Configurator */}
+                  {selectedField.kind !== 'section' && (
+                    <div className="space-y-2 border-t border-slate-100 pt-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-slate-700">
+                          {selectedField.kind === 'action_button' ? '接口动作配置' : '值变更触发接口'}
+                        </span>
+                        {selectedField.kind !== 'action_button' && (
+                          <label className="inline-flex items-center gap-1 text-[11px] text-slate-600">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(selectedField.apiAction?.enabled)}
+                              onChange={(e) =>
+                                updateSelectedField({
+                                  apiAction: e.target.checked
+                                    ? {
+                                        enabled: true,
+                                        method: selectedField.apiAction?.method ?? 'GET',
+                                        url: selectedField.apiAction?.url ?? '/iam-api/api/v1/users',
+                                        bodyTemplate: selectedField.apiAction?.bodyTemplate ?? '',
+                                        mappings: selectedField.apiAction?.mappings ?? [],
+                                        successMessage: selectedField.apiAction?.successMessage ?? '调用成功',
+                                      }
+                                    : undefined,
+                                })
+                              }
+                            />
+                            启用
+                          </label>
+                        )}
+                      </div>
+
+                      {(selectedField.kind === 'action_button' || selectedField.apiAction?.enabled) && (() => {
+                        const act: FormApiActionConfig = selectedField.apiAction ?? {
+                          enabled: true,
+                          method: 'GET',
+                          url: '/iam-api/api/v1/users',
+                          mappings: [],
+                        };
+                        const setAct = (patch: Partial<FormApiActionConfig>) =>
+                          updateSelectedField({ apiAction: { ...act, enabled: true, ...patch } });
+                        return (
+                          <div className="space-y-2">
+                            <div className="grid grid-cols-3 gap-1.5">
+                              <select
+                                className="ant-input h-8 px-1.5 font-mono"
+                                value={act.method}
+                                onChange={(e) => setAct({ method: e.target.value as ApiActionMethod })}
+                              >
+                                <option value="GET">GET</option>
+                                <option value="POST">POST</option>
+                                <option value="PUT">PUT</option>
+                              </select>
+                              <input
+                                className="ant-input col-span-2 h-8 px-2 font-mono text-[11px]"
+                                placeholder="/iot-api/...?code={{form.code}}"
+                                value={act.url}
+                                onChange={(e) => setAct({ url: e.target.value })}
+                              />
+                            </div>
+                            {act.method !== 'GET' && (
+                              <textarea
+                                rows={3}
+                                className="ant-input w-full font-mono text-[11px]"
+                                placeholder='{"id": "{{form.id}}", "tenant_id": "{{tenant.id}}"}'
+                                value={act.bodyTemplate ?? ''}
+                                onChange={(e) => setAct({ bodyTemplate: e.target.value })}
+                              />
+                            )}
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between text-[11px] text-slate-500">
+                                <span>响应自动回填</span>
+                                <button
+                                  type="button"
+                                  className="text-blue-600 hover:underline"
+                                  onClick={() =>
+                                    setAct({
+                                      mappings: [...(act.mappings || []), { sourcePath: '0.display_name', targetFieldKey: '' }],
+                                    })
+                                  }
+                                >
+                                  + 添加映射
+                                </button>
+                              </div>
+                              {(act.mappings || []).map((m, mIdx) => (
+                                <div key={mIdx} className="flex items-center gap-1">
+                                  <input
+                                    className="ant-input h-7 flex-1 px-1.5 font-mono text-[11px]"
+                                    placeholder="如 data.name"
+                                    value={m.sourcePath}
+                                    onChange={(e) => {
+                                      const next = [...act.mappings];
+                                      next[mIdx] = { ...m, sourcePath: e.target.value };
+                                      setAct({ mappings: next });
+                                    }}
+                                  />
+                                  <select
+                                    className="ant-input h-7 flex-1 px-1 text-[11px]"
+                                    value={m.targetFieldKey}
+                                    onChange={(e) => {
+                                      const next = [...act.mappings];
+                                      next[mIdx] = { ...m, targetFieldKey: e.target.value };
+                                      setAct({ mappings: next });
+                                    }}
+                                  >
+                                    <option value="">目标字段</option>
+                                    {designerFields
+                                      .filter((df) => df.kind !== 'section' && df.kind !== 'action_button')
+                                      .map((df) => (
+                                        <option key={df.id} value={df.key}>
+                                          {df.title}
+                                        </option>
+                                      ))}
+                                  </select>
+                                  <button
+                                    type="button"
+                                    className="p-1 text-rose-500 hover:bg-rose-50"
+                                    onClick={() => setAct({ mappings: act.mappings.filter((_, i) => i !== mIdx) })}
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                            <Button
+                              size="xs"
+                              variant="default"
+                              icon={<Play className="h-3 w-3" />}
+                              loading={apiTestLoading}
+                              onClick={() => void handleTestFieldAction(act)}
+                            >
+                              测试调用
+                            </Button>
+                            {apiTestPreview && (
+                              <pre className="max-h-36 overflow-auto rounded bg-slate-950 p-2 font-mono text-[10px] text-emerald-300">
+                                {apiTestPreview}
+                              </pre>
+                            )}
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
