@@ -902,7 +902,60 @@ async def _seed_lowcode_menus_and_templates(
             ),
         )
     # Also ensure existing tenants with TenantMenu rows gain access to these new generic menus
-    new_menu_ids = {lc_dir.id, m_forms.id, m_wf.id, m_tasks.id, iot_dir.id, m_iot.id}
+    v2_dir = (
+        await session.execute(select(Menu).where(Menu.route_key == "platform_v2"))
+    ).scalar_one_or_none()
+    if v2_dir is None:
+        v2_dir = await container.menu_service.create_menu(
+            session,
+            MenuCreate(
+                menu_type=MenuType.DIR,
+                title="平台微内核",
+                route_key="platform_v2",
+                route_path="/platform-v2",
+                icon="Layers",
+                sort_order=82,
+            ),
+        )
+    v2_menu_specs = [
+        ("platform-kernel", "配置与分片插件", "/platform-v2/kernel", "Database", "platform:kernel:manage", 1),
+        ("scheduler", "分布式定时任务", "/platform-v2/scheduler", "Clock", "platform:scheduler:manage", 2),
+        ("ai-hub", "AI 智能中枢", "/platform-v2/ai", "Sparkles", "platform:ai:manage", 3),
+    ]
+    v2_menu_ids: set[str] = {v2_dir.id}
+    for rk, title, rp, icon, perm, order in v2_menu_specs:
+        m_item = (await session.execute(select(Menu).where(Menu.route_key == rk))).scalar_one_or_none()
+        if m_item is None:
+            m_item = await container.menu_service.create_menu(
+                session,
+                MenuCreate(
+                    parent_id=v2_dir.id,
+                    menu_type=MenuType.MENU,
+                    title=title,
+                    route_key=rk,
+                    route_path=rp,
+                    icon=icon,
+                    perm_code=perm,
+                    sort_order=order,
+                ),
+            )
+        v2_menu_ids.add(m_item.id)
+        btn_key = f"{rk}_btn_view"
+        btn_item = (await session.execute(select(Menu).where(Menu.route_key == btn_key))).scalar_one_or_none()
+        if btn_item is None:
+            await container.menu_service.create_menu(
+                session,
+                MenuCreate(
+                    parent_id=m_item.id,
+                    menu_type=MenuType.BUTTON,
+                    title=f"查看{title}",
+                    route_key=btn_key,
+                    perm_code=perm,
+                    sort_order=1,
+                ),
+            )
+
+    new_menu_ids = {lc_dir.id, m_forms.id, m_wf.id, m_tasks.id, iot_dir.id, m_iot.id, *v2_menu_ids}
     # Ensure dedicated 资质管理 menu exists under 系统管理 for existing DBs
     sys_dir = (
         await session.execute(select(Menu).where(Menu.route_key == "system"))

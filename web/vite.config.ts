@@ -50,6 +50,21 @@ export default defineConfig(({ mode }) => {
           changeOrigin: true,
           rewrite: (path) => path.replace(/^\/iam-api/, ''),
         },
+        '/iot-api': {
+          target: env.VITE_IOT_API_TARGET || 'http://127.0.0.1:8002',
+          changeOrigin: true,
+          rewrite: (path) => path.replace(/^\/iot-api/, ''),
+        },
+        '/scheduler-api': {
+          target: env.VITE_SCHEDULER_API_TARGET || 'http://127.0.0.1:8005',
+          changeOrigin: true,
+          rewrite: (path) => path.replace(/^\/scheduler-api/, ''),
+        },
+        '/ai-api': {
+          target: env.VITE_AI_API_TARGET || 'http://127.0.0.1:8006',
+          changeOrigin: true,
+          rewrite: (path) => path.replace(/^\/ai-api/, ''),
+        },
       },
     },
   };

@@ -174,6 +174,37 @@ export const MENU_GROUPS: MenuGroup[] = [
     ],
   },
   {
+    id: 'platform_v2',
+    label: '平台微内核',
+    icon: 'Layers',
+    children: [
+      {
+        id: 'platform-kernel',
+        label: '配置与分片插件',
+        groupId: 'platform_v2',
+        groupLabel: '平台微内核',
+        icon: 'Database',
+        keywords: ['config', 'hot reload', 'sharding', 'plugin', '配置中心', '分库分表', '插件'],
+      },
+      {
+        id: 'scheduler',
+        label: '分布式定时任务',
+        groupId: 'platform_v2',
+        groupLabel: '平台微内核',
+        icon: 'Clock',
+        keywords: ['cron', 'scheduler', 'job', 'fanout', '定时任务', '调度'],
+      },
+      {
+        id: 'ai-hub',
+        label: 'AI 智能中枢',
+        groupId: 'platform_v2',
+        groupLabel: '平台微内核',
+        icon: 'Sparkles',
+        keywords: ['ai', 'rag', 'mcp', 'hitl', 'llm', '人工智能', '大模型'],
+      },
+    ],
+  },
+  {
     id: 'monitor',
     label: '系统监控',
     icon: 'Activity',

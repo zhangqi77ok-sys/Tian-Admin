@@ -15,6 +15,9 @@ export type RouteId =
   | 'workflows'
   | 'wf_tasks'
   | 'iot'
+  | 'platform-kernel'
+  | 'scheduler'
+  | 'ai-hub'
   | 'traces'
   | 'audit-logs';
 

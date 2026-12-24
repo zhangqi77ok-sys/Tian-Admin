@@ -54,6 +54,15 @@ const TraceExplorerPage = lazy(() =>
 const IotManagePage = lazy(() =>
   import('./pages/IotManagePage').then((m) => ({ default: m.IotManagePage }))
 );
+const PlatformKernelPage = lazy(() =>
+  import('./pages/PlatformKernelPage').then((m) => ({ default: m.PlatformKernelPage }))
+);
+const SchedulerManagePage = lazy(() =>
+  import('./pages/SchedulerManagePage').then((m) => ({ default: m.SchedulerManagePage }))
+);
+const AiHubPage = lazy(() =>
+  import('./pages/AiHubPage').then((m) => ({ default: m.AiHubPage }))
+);
 
 const PageSkeleton: React.FC = () => (
   <div aria-busy="true" aria-label="页面模块加载中" className="space-y-3.5 animate-pulse">
@@ -125,6 +134,9 @@ const ConsoleShell: React.FC = () => {
               {activeRoute === 'workflows' && <WorkflowManagePage />}
               {activeRoute === 'wf_tasks' && <WorkflowTasksPage />}
               {activeRoute === 'iot' && <IotManagePage />}
+              {activeRoute === 'platform-kernel' && <PlatformKernelPage />}
+              {activeRoute === 'scheduler' && <SchedulerManagePage />}
+              {activeRoute === 'ai-hub' && <AiHubPage />}
             </Suspense>
           </div>
         </main>
