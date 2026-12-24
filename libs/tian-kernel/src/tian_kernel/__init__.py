@@ -20,6 +20,14 @@ from tian_kernel.http_client import (
     IamInternalClient,
     ServiceCallError,
 )
+from tian_kernel.idempotency import (
+    IDEMPOTENCY_KEY_HEADER,
+    IDEMPOTENCY_REPLAYED_HEADER,
+    IdempotencyRecord,
+    IdempotencyStore,
+    InMemoryIdempotencyStore,
+    attach_idempotency_middleware,
+)
 from tian_kernel.messaging import (
     EventBroker,
     IdempotencyGuard,
@@ -58,8 +66,13 @@ __all__ = [
     "HttpSnapshotProvider",
     "HybridAuthzEngine",
     "IamInternalClient",
+    "IDEMPOTENCY_KEY_HEADER",
+    "IDEMPOTENCY_REPLAYED_HEADER",
     "IdempotencyGuard",
+    "IdempotencyRecord",
+    "IdempotencyStore",
     "InMemoryEventBroker",
+    "InMemoryIdempotencyStore",
     "InMemoryRebacProvider",
     "ModulePluginRegistry",
     "NatsJetStreamBroker",
@@ -74,6 +87,7 @@ __all__ = [
     "StorageTopologyRouter",
     "SubprocessPluginSandbox",
     "TenantDrilldownPolicy",
+    "attach_idempotency_middleware",
     "attach_kernel_probes",
     "configure_structured_logging",
     "evaluate_parent_child_tenant_access",

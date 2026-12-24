@@ -66,10 +66,17 @@ class BaseServiceClient:
         json_body: Any = None,
         headers: Mapping[str, str] | None = None,
         idempotent: bool | None = None,
+        idempotency_key: str | None = None,
     ) -> httpx.Response:
         verb = method.upper()
-        allow_retry = idempotent if idempotent is not None else verb in {"GET", "HEAD", "OPTIONS"}
+        allow_retry = (
+            idempotent
+            if idempotent is not None
+            else (verb in {"GET", "HEAD", "OPTIONS"} or bool(idempotency_key))
+        )
         req_headers = self._build_headers(headers)
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
 
         async def _send_once() -> httpx.Response:
             resp = await self._client.request(verb, path, params=params, json=json_body, headers=req_headers)
@@ -119,9 +126,16 @@ class BaseServiceClient:
         path: str,
         *,
         json_body: Any = None,
-        idempotent: bool = False,
+        idempotent: bool | None = None,
+        idempotency_key: str | None = None,
     ) -> Any:
-        resp = await self.request("POST", path, json_body=json_body, idempotent=idempotent)
+        resp = await self.request(
+            "POST",
+            path,
+            json_body=json_body,
+            idempotent=idempotent,
+            idempotency_key=idempotency_key,
+        )
         return resp.json()
 
     async def close(self) -> None:

@@ -110,10 +110,12 @@ def create_app(
 
     # v2 Microkernel control-plane registries (hot-reload config, dynamic storage topology, L2 plugins)
     from tian_kernel.config_center import DistributedConfigCenter
+    from tian_kernel.idempotency import attach_idempotency_middleware
     from tian_kernel.messaging import InMemoryEventBroker
     from tian_kernel.plugins import ModulePluginRegistry
     from tian_kernel.storage_router import DynamicEngineRegistry, StorageTopologyRouter
 
+    attach_idempotency_middleware(app)
     kernel_broker = InMemoryEventBroker()
     app.state.kernel_broker = kernel_broker
     app.state.config_center = DistributedConfigCenter(broker=kernel_broker)

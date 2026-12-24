@@ -28,6 +28,8 @@ export interface ApiRequestOptions {
   signal?: AbortSignal;
   /** Deduplicate identical concurrent GET requests (default: true for GET) */
   dedupe?: boolean;
+  /** Optional explicit Idempotency-Key for mutating requests (auto-generated UUIDv4 if omitted) */
+  idempotencyKey?: string;
   /** Internal flag preventing infinite 401 refresh loops */
   _isRetry?: boolean;
 }
@@ -272,6 +274,22 @@ class CentralizedApiClient {
       return raceWithSignal(promise, options.signal);
     }
 
+    // In-flight deduplication for mutating requests carrying an explicit Idempotency-Key
+    if (options.idempotencyKey && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+      const mutKey = `mut|${method}|${url}|${options.idempotencyKey}`;
+      const existing = this.inFlightGets.get(mutKey);
+      if (existing) {
+        return raceWithSignal(existing as Promise<ApiResponse<T>>, options.signal);
+      }
+      const promise = this.executeRequest<T>(url, method, options).finally(() => {
+        if (this.inFlightGets.get(mutKey) === promise) {
+          this.inFlightGets.delete(mutKey);
+        }
+      });
+      this.inFlightGets.set(mutKey, promise as Promise<ApiResponse<unknown>>);
+      return raceWithSignal(promise, options.signal);
+    }
+
     return this.executeRequest<T>(url, method, options);
   }
 
@@ -295,6 +313,17 @@ class CentralizedApiClient {
     headers.set('traceparent', traceparent);
     headers.set('X-Trace-Id', generatedTraceId);
     headers.set('X-Span-Id', spanId);
+    if (this.ctx.tenantId && !headers.has('X-Tenant-Id')) {
+      headers.set('X-Tenant-Id', this.ctx.tenantId);
+    }
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && !headers.has('Idempotency-Key')) {
+      const autoKey =
+        options.idempotencyKey ||
+        (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `${Date.now()}-${randomHex(8)}`);
+      headers.set('Idempotency-Key', autoKey);
+    }
 
     const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
     if (options.body !== undefined && !isFormData && !headers.has('Content-Type')) {

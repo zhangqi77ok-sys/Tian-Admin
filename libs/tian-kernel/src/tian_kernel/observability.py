@@ -197,4 +197,7 @@ def attach_kernel_probes(
 
     app.include_router(router)
     app.state.metrics = metrics
+    from tian_kernel.idempotency import attach_idempotency_middleware
+
+    attach_idempotency_middleware(app)
     return metrics
