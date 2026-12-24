@@ -208,7 +208,7 @@ export function TslParamForm({
                   aria-label="枚举名称"
                   className="ant-input h-8 px-2"
                   placeholder="显示名称"
-                  value={spec.name}
+                  value={spec.name || spec.label || ''}
                   onChange={(e) => updateEnum(index, { name: e.target.value })}
                 />
                 <Button

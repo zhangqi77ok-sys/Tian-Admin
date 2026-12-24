@@ -3,6 +3,7 @@ export type TslDataType = 'float' | 'int' | 'bool' | 'string' | 'enum' | 'struct
 export interface TslEnumSpec {
   value: string | number;
   name: string;
+  label?: string;
   description?: string;
 }
 
@@ -88,7 +89,7 @@ function normalizeEnumSpec(raw: unknown, path: string): TslEnumSpec | null {
   if (!isRecord(raw)) fail(path, '必须是对象');
   const rawValue = raw.value;
   const value = asText(rawValue);
-  const name = asText(raw.name);
+  const name = asText(raw.name ?? raw.label);
   if (!value && !name) return null;
   if (!value) fail(`${path}.value`, '不能为空');
   if (!name) fail(`${path}.name`, '不能为空');
