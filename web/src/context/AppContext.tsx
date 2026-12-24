@@ -6,6 +6,7 @@ import React, {
   useMemo,
   useState,
 } from 'react';
+import { isValidRouteId } from '../config/menu';
 import { apiClient } from '../lib/apiClient';
 import type {
   AccessibleTenantOut,
@@ -107,9 +108,41 @@ function loadSavedTheme(): ThemeSettings {
   return DEFAULT_THEME;
 }
 
+const ROUTE_STORAGE_KEY = 'tian_active_route';
+const TABS_STORAGE_KEY = 'tian_open_tabs';
+
+function loadInitialRoute(): RouteId {
+  try {
+    const hashRoute = window.location.hash.replace(/^#\/?/, '').split('?')[0];
+    if (isValidRouteId(hashRoute)) return hashRoute;
+    const saved = sessionStorage.getItem(ROUTE_STORAGE_KEY);
+    if (isValidRouteId(saved)) return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return 'dashboard';
+}
+
+function loadInitialTabs(initialRoute: RouteId): RouteId[] {
+  try {
+    const raw = sessionStorage.getItem(TABS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        const valid = parsed.filter((t): t is RouteId => typeof t === 'string' && isValidRouteId(t));
+        const merged = Array.from(new Set<RouteId>(['dashboard', ...valid, initialRoute]));
+        return merged;
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return initialRoute === 'dashboard' ? ['dashboard'] : ['dashboard', initialRoute];
+}
+
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [activeRoute, setActiveRoute] = useState<RouteId>('dashboard');
-  const [openTabs, setOpenTabs] = useState<RouteId[]>(['dashboard']);
+  const [activeRoute, setActiveRoute] = useState<RouteId>(loadInitialRoute);
+  const [openTabs, setOpenTabs] = useState<RouteId[]>(() => loadInitialTabs(loadInitialRoute()));
   const [refreshCounter, setRefreshCounter] = useState(0);
   const [selectedTraceId, setSelectedTraceId] = useState<string | null>(null);
 
@@ -160,9 +193,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, []);
 
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(ROUTE_STORAGE_KEY, activeRoute);
+      sessionStorage.setItem(TABS_STORAGE_KEY, JSON.stringify(openTabs));
+      const desiredHash = `#/${activeRoute}`;
+      if (window.location.hash !== desiredHash) {
+        window.history.replaceState(null, '', desiredHash);
+      }
+    } catch {
+      // ignore storage/history errors
+    }
+  }, [activeRoute, openTabs]);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const hashRoute = window.location.hash.replace(/^#\/?/, '').split('?')[0];
+      if (isValidRouteId(hashRoute)) {
+        setActiveRoute(hashRoute);
+        setOpenTabs((prev) => (prev.includes(hashRoute) ? prev : [...prev, hashRoute]));
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
   const navigate = useCallback((route: RouteId) => {
     setActiveRoute(route);
     setOpenTabs((prev) => (prev.includes(route) ? prev : [...prev, route]));
+    setRefreshCounter((c) => c + 1);
   }, []);
 
   const closeTab = useCallback(
@@ -420,6 +479,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     syncClientContext(null);
     try {
       sessionStorage.removeItem(STORAGE_KEY);
+      sessionStorage.removeItem(ROUTE_STORAGE_KEY);
+      sessionStorage.removeItem(TABS_STORAGE_KEY);
+      window.history.replaceState(null, '', '#/dashboard');
     } catch {
       // ignore
     }
