@@ -110,7 +110,10 @@ class OpenAppRegistry:
         rec = self._apps.get(app_key)
         if rec is None:
             raise KeyError(f"OpenApp {app_key!r} not found.")
-        updated = rec.model_copy(update={"status": status.upper()})
+        normalized = status.upper().strip()
+        if normalized not in {"ACTIVE", "DISABLED", "REVOKED"}:
+            raise ValueError(f"Invalid OpenApp status: {status!r}")
+        updated = rec.model_copy(update={"status": normalized})
         self._apps[app_key] = updated
         return updated
 

@@ -102,7 +102,10 @@ async def rollback_config(body: ConfigRollbackRequest, request: Request) -> dict
 @router.put("/storage-policies", status_code=status.HTTP_200_OK)
 async def upsert_storage_policy(policy: TenantStoragePolicy, request: Request) -> dict[str, Any]:
     router_obj = _get_storage_router(request)
-    router_obj.set_policy(policy)
+    try:
+        router_obj.set_policy(policy)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     center = _get_config_center(request)
     await center.put(
         "storage",
@@ -175,7 +178,10 @@ async def get_security_allowlist(request: Request) -> dict[str, list[str]]:
 @router.put("/security/allowlist")
 async def update_security_allowlist(body: AllowlistUpdateRequest, request: Request) -> dict[str, list[str]]:
     al: RouteAllowlist = request.app.state.allowlist
-    al.set_dynamic(paths=body.dynamic_paths, prefixes=body.dynamic_prefixes)
+    try:
+        al.set_dynamic(paths=body.dynamic_paths, prefixes=body.dynamic_prefixes)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return al.snapshot()
 
 
@@ -241,6 +247,8 @@ async def toggle_open_app(
         updated = reg.set_status(app_key, new_status)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return updated.model_dump(mode="json")
 
 

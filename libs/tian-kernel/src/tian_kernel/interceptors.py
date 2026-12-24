@@ -55,9 +55,26 @@ class RouteAllowlist:
 
     def set_dynamic(self, *, paths: list[str] | None = None, prefixes: list[str] | None = None) -> None:
         if paths is not None:
-            self._dynamic_paths = {p.strip() for p in paths if p.strip()}
+            cleaned_paths: set[str] = set()
+            for p in paths:
+                s = p.strip()
+                if not s:
+                    continue
+                if not s.startswith("/") or s == "/" or ".." in s:
+                    raise ValueError(f"Unsafe dynamic allowlist path rejected: {p!r}")
+                cleaned_paths.add(s)
+            self._dynamic_paths = cleaned_paths
         if prefixes is not None:
-            self._dynamic_prefixes = [p.strip() for p in prefixes if p.strip()]
+            cleaned_prefixes: list[str] = []
+            for p in prefixes:
+                s = p.strip()
+                if not s:
+                    continue
+                # Reject root '/' or overly broad prefixes that would disable auth globally
+                if not s.startswith("/") or s.strip("/") == "" or ".." in s:
+                    raise ValueError(f"Unsafe dynamic allowlist prefix rejected: {p!r}")
+                cleaned_prefixes.append(s)
+            self._dynamic_prefixes = cleaned_prefixes
 
     def is_public(self, path: str) -> bool:
         if path in self._builtin_paths or path in self._service_paths or path in self._dynamic_paths:
