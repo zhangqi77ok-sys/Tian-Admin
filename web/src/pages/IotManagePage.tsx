@@ -144,6 +144,7 @@ interface IoTTelemetry {
   device_code: string | null;
   device_name: string | null;
   metric_key: string;
+  metric_label?: string | null;
   metric_value: string;
   unit: string | null;
   is_alarm: boolean;
@@ -217,6 +218,8 @@ export const IotManagePage: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState('');
   const [protocolFilter, setProtocolFilter] = useState('');
   const [alarmOnly, setAlarmOnly] = useState(false);
+  const [teleKw, setTeleKw] = useState('');
+  const [teleMetric, setTeleMetric] = useState('');
 
   // Plugin upload
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -284,6 +287,8 @@ export const IotManagePage: React.FC = () => {
         page_size: String(telemetryPageSize),
       });
       if (alarmOnly) telemetryQs.set('alarm_only', 'true');
+      if (teleKw.trim()) telemetryQs.set('keyword', teleKw.trim());
+      if (teleMetric.trim()) telemetryQs.set('metric_key', teleMetric.trim());
       const [sRes, dRes, pRes, prodRes, tRes, prodOpt, pluginOpt] = await Promise.all([
         apiClient.get<IoTSummary>('/iot-api/api/v1/iot/summary', iotScope),
         apiClient.get<PageOut<IoTDevice>>(`/iot-api/api/v1/iot/devices?${deviceQs.toString()}`, iotScope),
@@ -318,6 +323,8 @@ export const IotManagePage: React.FC = () => {
     statusFilter,
     protocolFilter,
     alarmOnly,
+    teleKw,
+    teleMetric,
     devicePage,
     pluginPage,
     productPage,
@@ -479,7 +486,7 @@ export const IotManagePage: React.FC = () => {
       setDeviceCode('');
       setDeviceName('');
       setLocation('');
-      notifySuccess('已注册新 IoT 设备（独立库 tian_iot_db）');
+      notifySuccess('已注册新 IoT 设备');
       await loadAll();
     } finally {
       setSaving(false);
@@ -790,7 +797,18 @@ export const IotManagePage: React.FC = () => {
         </div>
       ),
     },
-    { key: 'metric', title: '指标', render: (r) => <span className="font-mono text-xs">{r.metric_key}</span> },
+    {
+      key: 'metric',
+      title: '指标',
+      render: (r) => (
+        <div>
+          <div className="text-xs font-medium text-black/85">{r.metric_label || r.metric_key}</div>
+          {r.metric_label && r.metric_label !== r.metric_key && (
+            <div className="font-mono text-[10px] text-black/45">{r.metric_key}</div>
+          )}
+        </div>
+      ),
+    },
     {
       key: 'value',
       title: '数值',
@@ -836,7 +854,6 @@ export const IotManagePage: React.FC = () => {
           <Button variant={subTab === 'products' ? 'primary' : 'ghost'} size="md" onClick={() => setSubTab('products')}>产品与物模型 ({productTotal})</Button>
           <Button variant={subTab === 'telemetry' ? 'primary' : 'ghost'} size="md" onClick={() => setSubTab('telemetry')}>遥测与告警 ({telemetryTotal})</Button>
         </div>
-        <span className="text-[11px] text-black/45">独立库：tian_iot_db · 服务：iot-service (:8002)</span>
       </div>
 
       {subTab === 'devices' && (
@@ -954,24 +971,33 @@ export const IotManagePage: React.FC = () => {
       )}
 
       {subTab === 'telemetry' && (
-        <ProTable
-          title="遥测与告警流水"
-          columns={teleColumns}
-          data={telemetry}
-          rowKey={(r) => r.id}
-          loading={loading}
-          onRefresh={() => void loadAll()}
-          serverPagination={{
-            page: telemetryPage,
-            pageSize: telemetryPageSize,
-            total: telemetryTotal,
-            onPageChange: setTelemetryPage,
-            onPageSizeChange: (size) => {
-              setTelemetryPageSize(size);
+        <div className="space-y-3">
+          <SearchCard
+            onReset={() => {
+              setTeleKw('');
+              setTeleMetric('');
+              setAlarmOnly(false);
               setTelemetryPage(1);
-            },
-          }}
-          toolbarRight={
+            }}
+          >
+            <input
+              className="ant-input h-8 w-52 px-2.5 text-xs"
+              value={teleKw}
+              onChange={(e) => {
+                setTeleKw(e.target.value);
+                setTelemetryPage(1);
+              }}
+              placeholder="搜索设备名称 / 编码 / 指标"
+            />
+            <input
+              className="ant-input h-8 w-36 px-2.5 font-mono text-xs"
+              value={teleMetric}
+              onChange={(e) => {
+                setTeleMetric(e.target.value);
+                setTelemetryPage(1);
+              }}
+              placeholder="指标编码（如 temperature）"
+            />
             <label className="inline-flex items-center gap-1.5 text-xs text-black/70">
               <input
                 type="checkbox"
@@ -982,8 +1008,26 @@ export const IotManagePage: React.FC = () => {
                 }}
               /> 仅看告警
             </label>
-          }
-        />
+          </SearchCard>
+          <ProTable
+            title="遥测与告警流水"
+            columns={teleColumns}
+            data={telemetry}
+            rowKey={(r) => r.id}
+            loading={loading}
+            onRefresh={() => void loadAll()}
+            serverPagination={{
+              page: telemetryPage,
+              pageSize: telemetryPageSize,
+              total: telemetryTotal,
+              onPageChange: setTelemetryPage,
+              onPageSizeChange: (size) => {
+                setTelemetryPageSize(size);
+                setTelemetryPage(1);
+              },
+            }}
+          />
+        </div>
       )}
 
       <ModalDialog

@@ -115,8 +115,6 @@ function loadInitialRoute(): RouteId {
   try {
     const hashRoute = window.location.hash.replace(/^#\/?/, '').split('?')[0];
     if (isValidRouteId(hashRoute)) return hashRoute;
-    const saved = sessionStorage.getItem(ROUTE_STORAGE_KEY);
-    if (isValidRouteId(saved)) return saved;
   } catch {
     // ignore storage errors
   }

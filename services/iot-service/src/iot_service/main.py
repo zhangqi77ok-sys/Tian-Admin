@@ -30,12 +30,12 @@ from iot_service.models import (
     IoTTelemetry,
 )
 from iot_service.mqtt_worker import MQTTTelemetryWorker, publish_mqtt_sync
-from iot_service.presence import default_presence_policy, is_timed_out, resolve_presence_policy
 from iot_service.plugin_runtime import (
     build_sample_plugin_zip,
     load_plugin_driver,
     validate_and_save_plugin_zip,
 )
+from iot_service.presence import default_presence_policy, is_timed_out, resolve_presence_policy
 
 _mqtt_worker: MQTTTelemetryWorker | None = None
 TPageItem = TypeVar("TPageItem")
@@ -95,12 +95,12 @@ class _IoTMetadataCache:
                 return
             async with SessionLocal() as sess:
                 p_rows = (
-                    await sess.execute(select(IoTPlugin).where(IoTPlugin.status == "ENABLED"))
-                ).scalars().all()
+                    (await sess.execute(select(IoTPlugin).where(IoTPlugin.status == "ENABLED")))
+                    .scalars()
+                    .all()
+                )
                 pr_rows = (await sess.execute(select(IoTProduct))).scalars().all()
-            self.plugins = {
-                p.plugin_code: (p.package_path, p.entry_point) for p in p_rows if p.package_path
-            }
+            self.plugins = {p.plugin_code: (p.package_path, p.entry_point) for p in p_rows if p.package_path}
             self.products = {p.id: (p.tsl_schema or {}) for p in pr_rows}
             self._catalog_expires_at = time.monotonic() + self.catalog_ttl
 
@@ -587,6 +587,7 @@ class TelemetryOut(BaseModel):
     device_code: str | None = None
     device_name: str | None = None
     metric_key: str
+    metric_label: str | None = None
     metric_value: str
     unit: str | None
     is_alarm: bool
@@ -691,17 +692,13 @@ def _translate_shadow_items(
 
 def _tsl_events(schema: dict[str, Any] | None) -> list[dict[str, Any]]:
     return [
-        item
-        for item in (schema or {}).get("events") or []
-        if isinstance(item, dict) and item.get("code")
+        item for item in (schema or {}).get("events") or [] if isinstance(item, dict) and item.get("code")
     ]
 
 
 def _tsl_services(schema: dict[str, Any] | None) -> list[dict[str, Any]]:
     return [
-        item
-        for item in (schema or {}).get("services") or []
-        if isinstance(item, dict) and item.get("code")
+        item for item in (schema or {}).get("services") or [] if isinstance(item, dict) and item.get("code")
     ]
 
 
@@ -709,9 +706,7 @@ def _translate_param_items(
     params: dict[str, Any] | None, specs: list[dict[str, Any]] | None
 ) -> list[EventParamOut]:
     spec_map = {
-        str(item.get("code")): item
-        for item in specs or []
-        if isinstance(item, dict) and item.get("code")
+        str(item.get("code")): item for item in specs or [] if isinstance(item, dict) and item.get("code")
     }
     items: list[EventParamOut] = []
     for key, value in (params or {}).items():
@@ -728,9 +723,7 @@ def _translate_param_items(
     return items
 
 
-async def _load_scoped_device(
-    device_id: str, request: Request, session: AsyncSession
-) -> IoTDevice:
+async def _load_scoped_device(device_id: str, request: Request, session: AsyncSession) -> IoTDevice:
     dev = await session.get(IoTDevice, device_id)
     if dev is None:
         raise HTTPException(status_code=404, detail="设备不存在")
@@ -1104,7 +1097,9 @@ async def sweep_device_presence(session: AsyncSession) -> dict[str, int]:
         if dev.gateway_code:
             continue
         policy = _policy_for(dev)
-        new_status = "OFFLINE" if is_timed_out(dev.last_seen_at, int(policy["timeout_sec"]), now) else "ONLINE"
+        new_status = (
+            "OFFLINE" if is_timed_out(dev.last_seen_at, int(policy["timeout_sec"]), now) else "ONLINE"
+        )
         if (dev.online_status or "") != new_status:
             dev.online_status = new_status
             dev.status = new_status
@@ -1217,9 +1212,7 @@ async def get_summary(session: AsyncSession = Depends(get_session)) -> dict[str,
     total = int((await session.execute(select(func.count(IoTDevice.id)))).scalar_one())
     online = int(
         (
-            await session.execute(
-                select(func.count(IoTDevice.id)).where(IoTDevice.online_status == "ONLINE")
-            )
+            await session.execute(select(func.count(IoTDevice.id)).where(IoTDevice.online_status == "ONLINE"))
         ).scalar_one()
     )
     offline = int(
@@ -1303,9 +1296,13 @@ async def upload_plugin(
     fields, part = _parse_multipart_form(ct, await request.body())
     if part is None:
         raise HTTPException(status_code=400, detail="请上传插件包")
-    missing = [label for key, label in (("name", "名称"), ("version", "版本"), ("protocol", "协议类型")) if not fields.get(key)]
+    missing = [
+        label
+        for key, label in (("name", "名称"), ("version", "版本"), ("protocol", "协议类型"))
+        if not fields.get(key)
+    ]
     if missing:
-        raise HTTPException(status_code=422, detail=f"请填写{ '、'.join(missing) }")
+        raise HTTPException(status_code=422, detail=f"请填写{'、'.join(missing)}")
     _, zip_bytes = part
     try:
         meta = validate_and_save_plugin_zip(zip_bytes)
@@ -1629,11 +1626,7 @@ async def list_devices(
         "protocol": protocol,
     }
     total = int(
-        (
-            await session.execute(
-                _device_filters(select(func.count(IoTDevice.id)), **filters)
-            )
-        ).scalar_one()
+        (await session.execute(_device_filters(select(func.count(IoTDevice.id)), **filters))).scalar_one()
     )
     stmt = _device_filters(
         select(IoTDevice).order_by(desc(IoTDevice.created_at), desc(IoTDevice.id)),
@@ -1928,6 +1921,8 @@ async def list_telemetry(
     request: Request,
     tenant_id: str | None = Query(default=None),
     device_id: str | None = Query(default=None),
+    keyword: str | None = Query(default=None),
+    metric_key: str | None = Query(default=None),
     alarm_only: bool = Query(default=False),
     page: int | None = Query(default=None, ge=1),
     page_size: int | None = Query(default=None, ge=1, le=100),
@@ -1939,13 +1934,27 @@ async def list_telemetry(
     current, size, start = _resolve_page(page, page_size, limit, offset)
     stmt = select(IoTTelemetry).order_by(desc(IoTTelemetry.recorded_at), desc(IoTTelemetry.id))
     count_stmt = select(func.count(IoTTelemetry.id))
-    if effective_tid:
-        stmt = stmt.join(IoTDevice, IoTDevice.id == IoTTelemetry.device_id).where(
-            IoTDevice.tenant_id == effective_tid
+    joined_device = False
+    if effective_tid or (keyword and keyword.strip()):
+        stmt = stmt.join(IoTDevice, IoTDevice.id == IoTTelemetry.device_id)
+        count_stmt = count_stmt.join(IoTDevice, IoTDevice.id == IoTTelemetry.device_id)
+        joined_device = True
+    if effective_tid and joined_device:
+        stmt = stmt.where(IoTDevice.tenant_id == effective_tid)
+        count_stmt = count_stmt.where(IoTDevice.tenant_id == effective_tid)
+    if keyword and keyword.strip():
+        pattern = f"%{keyword.strip()}%"
+        cond = (
+            IoTDevice.device_code.ilike(pattern)
+            | IoTDevice.name.ilike(pattern)
+            | IoTTelemetry.metric_key.ilike(pattern)
         )
-        count_stmt = count_stmt.join(IoTDevice, IoTDevice.id == IoTTelemetry.device_id).where(
-            IoTDevice.tenant_id == effective_tid
-        )
+        stmt = stmt.where(cond)
+        count_stmt = count_stmt.where(cond)
+    if metric_key and metric_key.strip():
+        mk = metric_key.strip()
+        stmt = stmt.where(IoTTelemetry.metric_key == mk)
+        count_stmt = count_stmt.where(IoTTelemetry.metric_key == mk)
     if device_id:
         stmt = stmt.where(IoTTelemetry.device_id == device_id)
         count_stmt = count_stmt.where(IoTTelemetry.device_id == device_id)
@@ -1955,24 +1964,55 @@ async def list_telemetry(
     total = int((await session.execute(count_stmt)).scalar_one())
     rows = list((await session.execute(stmt.limit(size).offset(start))).scalars().all())
     row_dev_ids = {r.device_id for r in rows}
-    devs: dict[str, tuple[str, str]] = {}
+    devs: dict[str, tuple[str, str, str | None]] = {}
+    prod_prop_labels: dict[str, dict[str, str]] = {}
     if row_dev_ids:
         dev_rows = (
             await session.execute(
-                select(IoTDevice.id, IoTDevice.device_code, IoTDevice.name).where(
+                select(IoTDevice.id, IoTDevice.device_code, IoTDevice.name, IoTDevice.product_id).where(
                     IoTDevice.id.in_(row_dev_ids)
                 )
             )
         ).all()
-        devs = {did: (dcode, dname) for did, dcode, dname in dev_rows}
+        devs = {did: (dcode, dname, pid) for did, dcode, dname, pid in dev_rows}
+        prod_ids = {pid for _, _, pid in devs.values() if pid}
+        if prod_ids:
+            prod_rows = (
+                await session.execute(
+                    select(IoTProduct.id, IoTProduct.tsl_schema).where(IoTProduct.id.in_(prod_ids))
+                )
+            ).all()
+            for pid, schema in prod_rows:
+                labels: dict[str, str] = {}
+                for prop in (schema or {}).get("properties") or []:
+                    if isinstance(prop, dict) and prop.get("code") and prop.get("name"):
+                        labels[str(prop["code"])] = str(prop["name"])
+                prod_prop_labels[pid] = labels
+
+    fallback_labels = {
+        "temperature": "温度",
+        "humidity": "湿度",
+        "power_kw": "有功功率",
+        "relay_on": "继电器状态",
+        "firmware": "固件版本",
+        "work_mode": "工作模式",
+    }
+
+    def _resolve_metric_label(dev_id: str, key: str) -> str:
+        _, _, pid = devs.get(dev_id, ("", "", None))
+        if pid and key in prod_prop_labels.get(pid, {}):
+            return prod_prop_labels[pid][key]
+        return fallback_labels.get(key, key)
+
     return PageOut(
         items=[
             TelemetryOut(
                 id=r.id,
                 device_id=r.device_id,
-                device_code=devs.get(r.device_id, (None, None))[0],
-                device_name=devs.get(r.device_id, (None, None))[1],
+                device_code=devs.get(r.device_id, (None, None, None))[0],
+                device_name=devs.get(r.device_id, (None, None, None))[1],
                 metric_key=r.metric_key,
+                metric_label=_resolve_metric_label(r.device_id, r.metric_key),
                 metric_value=r.metric_value,
                 unit=r.unit,
                 is_alarm=r.is_alarm,
@@ -2012,9 +2052,7 @@ async def ingest_via_plugin(
 
     records = decoded if isinstance(decoded, list) else [decoded]
     codes = {
-        str(r.get("device_code", "")).strip()
-        for r in records
-        if isinstance(r, dict) and r.get("device_code")
+        str(r.get("device_code", "")).strip() for r in records if isinstance(r, dict) and r.get("device_code")
     }
     if not codes:
         return {"plugin_code": plugin_code, "devices_processed": 0, "metrics_written": 0, "alarms": 0}
