@@ -236,13 +236,14 @@ class CentralizedApiClient {
   }
 
   private reportSpanToCollector(span: SpanRecord): void {
-    if (!this.reportFrontendSpans) return;
+    if (!this.reportFrontendSpans || !this.ctx.accessToken) return;
     // Fire-and-forget; never recurse or surface errors to UI
     void window
       .fetch('/iam-api/internal/v1/traces/spans', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          Authorization: `Bearer ${this.ctx.accessToken}`,
         },
         body: JSON.stringify(span),
       })
@@ -338,17 +339,17 @@ class CentralizedApiClient {
       headers.set('Content-Type', 'application/json');
     }
 
-    if (service === 'iam-service') {
+    if (service === 'hazard-service') {
+      const ctxToken = options.internalContextOverride || this.ctx.signedInternalContext;
+      if (ctxToken && !headers.has('X-Internal-Context')) {
+        headers.set('X-Internal-Context', ctxToken);
+      }
+    } else {
       if (this.ctx.accessToken && !headers.has('Authorization')) {
         headers.set('Authorization', `Bearer ${this.ctx.accessToken}`);
       }
       if (this.ctx.userId && !headers.has('X-Actor-Id')) {
         headers.set('X-Actor-Id', this.ctx.userId);
-      }
-    } else if (service === 'hazard-service') {
-      const ctxToken = options.internalContextOverride || this.ctx.signedInternalContext;
-      if (ctxToken && !headers.has('X-Internal-Context')) {
-        headers.set('X-Internal-Context', ctxToken);
       }
     }
 
