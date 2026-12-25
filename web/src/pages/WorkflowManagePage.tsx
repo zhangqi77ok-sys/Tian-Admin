@@ -143,16 +143,19 @@ const NODE_TYPES = {
 };
 
 function decorateEdges(edges: Edge[]): Edge[] {
-  return edges.map((e) => ({
-    ...e,
-    type: 'smoothstep',
-    markerEnd: { type: MarkerType.ArrowClosed, color: '#64748b' },
-    style: { stroke: e.label ? '#722ed1' : '#64748b', strokeWidth: 2 },
-    labelStyle: { fontSize: 11, fontWeight: 600, fill: '#531dab' },
-    labelBgStyle: { fill: '#f9f0ff', fillOpacity: 0.96, stroke: '#d3adf7', strokeWidth: 1 },
-    labelBgPadding: [6, 3] as [number, number],
-    labelBgBorderRadius: 6,
-  }));
+  return (Array.isArray(edges) ? edges : [])
+    .filter((e) => e && typeof e.source === 'string' && typeof e.target === 'string')
+    .map((e, idx) => ({
+      ...e,
+      id: String(e.id || `edge_${idx}_${e.source}_${e.target}`),
+      type: 'smoothstep',
+      markerEnd: { type: MarkerType.ArrowClosed, color: '#64748b' },
+      style: { stroke: e.label ? '#722ed1' : '#64748b', strokeWidth: 2 },
+      labelStyle: { fontSize: 11, fontWeight: 600, fill: '#531dab' },
+      labelBgStyle: { fill: '#f9f0ff', fillOpacity: 0.96, stroke: '#d3adf7', strokeWidth: 1 },
+      labelBgPadding: [6, 3] as [number, number],
+      labelBgBorderRadius: 6,
+    }));
 }
 
 export const WorkflowManagePage: React.FC = () => {
@@ -193,13 +196,27 @@ export const WorkflowManagePage: React.FC = () => {
 
   const hydrateNodes = useCallback(
     (rawNodes: Node[], map: Map<string, string>) =>
-      rawNodes.map((n) => {
-        const ids = (n.data?.assigneeIds as string[]) ?? [];
+      (Array.isArray(rawNodes) ? rawNodes : []).map((n, idx) => {
+        const safeData =
+          n?.data && typeof n.data === 'object' ? (n.data as Record<string, unknown>) : {};
+        const ids = Array.isArray(safeData.assigneeIds) ? (safeData.assigneeIds as string[]) : [];
         const assigneeLabel = ids.length > 0 ? map.get(ids[0]) || ids[0] : '';
+        const rawPos = n?.position as { x?: unknown; y?: unknown } | undefined;
+        const hasValidPos =
+          rawPos &&
+          typeof rawPos.x === 'number' &&
+          Number.isFinite(rawPos.x) &&
+          typeof rawPos.y === 'number' &&
+          Number.isFinite(rawPos.y);
+        const position = hasValidPos
+          ? { x: rawPos.x as number, y: rawPos.y as number }
+          : { x: 60 + idx * 240, y: 140 };
         return {
           ...n,
-          type: String(n.data?.nodeType || n.type || 'approval'),
-          data: { ...n.data, assigneeLabel },
+          id: String(n?.id || `node_${idx}`),
+          position,
+          type: String(safeData.nodeType || n?.type || 'approval'),
+          data: { ...safeData, assigneeLabel },
         };
       }),
     []

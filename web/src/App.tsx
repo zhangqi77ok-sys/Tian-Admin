@@ -1,4 +1,5 @@
 import React, { Suspense, lazy } from 'react';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { GlobalErrorBanner } from './components/GlobalErrorBanner';
 import { Sidebar } from './components/Sidebar';
 import { TopContextBar } from './components/TopContextBar';
@@ -98,7 +99,7 @@ const PageSkeleton: React.FC = () => (
 );
 
 const ConsoleShell: React.FC = () => {
-  const { activeRoute, refreshCounter, session } = useApp();
+  const { activeRoute, refreshCounter, session, navigate } = useApp();
 
   if (!session) {
     return (
@@ -115,7 +116,11 @@ const ConsoleShell: React.FC = () => {
         <TopContextBar />
         <main className="w-full flex-1 p-4">
           <div key={`${activeRoute}-${refreshCounter}`} className="tian-page-in">
-            <Suspense fallback={<PageSkeleton />}>
+            <ErrorBoundary
+              key={`${activeRoute}-${refreshCounter}`}
+              onGoHome={() => navigate('dashboard')}
+            >
+              <Suspense fallback={<PageSkeleton />}>
               {activeRoute === 'dashboard' && <DashboardPage />}
               {(activeRoute === 'tenants' || activeRoute === 'org-grids') && (
                 <TenantsOrgPage mode={activeRoute} />
@@ -142,7 +147,8 @@ const ConsoleShell: React.FC = () => {
               {activeRoute === 'scheduler' && <SchedulerManagePage />}
               {activeRoute === 'ai-hub' && <AiHubPage />}
               {activeRoute === 'open-platform' && <OpenPlatformPage />}
-            </Suspense>
+              </Suspense>
+            </ErrorBoundary>
           </div>
         </main>
       </div>
