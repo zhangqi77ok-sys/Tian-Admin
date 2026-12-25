@@ -180,7 +180,7 @@ export const MENU_GROUPS: MenuGroup[] = [
     children: [
       {
         id: 'platform-kernel',
-        label: '配置与分片插件',
+        label: '平台配置与插件',
         groupId: 'platform_v2',
         groupLabel: '平台微内核',
         icon: 'Database',

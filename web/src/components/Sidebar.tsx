@@ -42,7 +42,7 @@ import {
   type MenuLeaf,
 } from '../config/menu';
 import { useApp } from '../context/AppContext';
-import type { MenuOut } from '../types/api';
+import type { MenuOut, RouteId } from '../types/api';
 
 const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
   LayoutDashboard,
@@ -83,6 +83,19 @@ function renderMenuIcon(name?: string | null, className = 'h-4 w-4 shrink-0') {
   return <Icon className={className} />;
 }
 
+// 兼容历史数据库菜单 route_key 别名，防止路由键名微调导致侧边栏菜单静默丢失
+const ROUTE_KEY_ALIASES: Record<string, RouteId> = {
+  org: 'org-grids',
+  governance: 'sod-delegations',
+  audit: 'audit-logs',
+};
+
+function resolveRouteKey(raw: string | null | undefined): RouteId | null {
+  if (!raw) return null;
+  if (isValidRouteId(raw)) return raw;
+  return ROUTE_KEY_ALIASES[raw] ?? null;
+}
+
 /**
  * Convert backend `GET /api/v1/menus/my-tree` items into our Sidebar MenuGroup structure.
  */
@@ -95,14 +108,15 @@ function buildGroupsFromBackend(menus: MenuOut[]): MenuGroup[] {
       continue;
     }
 
-    if (node.menu_type === 'MENU' && isValidRouteId(node.route_key)) {
-      const staticMeta = ALL_ROUTES[node.route_key];
+    const topRoute = node.menu_type === 'MENU' ? resolveRouteKey(node.route_key) : null;
+    if (topRoute) {
+      const staticMeta = ALL_ROUTES[topRoute];
       if (!staticMeta) continue;
       groups.push({
         id: node.id,
         label: node.title || staticMeta.label,
         icon: node.icon || staticMeta.icon,
-        routeId: node.route_key,
+        routeId: topRoute,
       });
       continue;
     }
@@ -120,8 +134,9 @@ function buildGroupsFromBackend(menus: MenuOut[]): MenuGroup[] {
         ) {
           continue;
         }
-        if (isValidRouteId(child.route_key)) {
-          const meta = ALL_ROUTES[child.route_key];
+        const childRoute = resolveRouteKey(child.route_key);
+        if (childRoute) {
+          const meta = ALL_ROUTES[childRoute];
           if (!meta) continue;
           childLeaves.push({
             ...meta,
