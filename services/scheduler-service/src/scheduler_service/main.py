@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
+import json
+import os
 import time
 import uuid
 from collections import deque
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any, Protocol, runtime_checkable
 
 from fastapi import FastAPI, HTTPException, Query, status
 from pydantic import BaseModel, Field
+from tian_auth_sdk.service_auth import install_service_auth
 from tian_contracts.events import DomainEventEnvelope, EventSubjects
 from tian_contracts.scheduler import JobRunStatus, JobTriggerType, ScheduledJobSpec, TenantFanoutBatch
-from tian_kernel.messaging import EventBroker, InMemoryEventBroker
+from tian_kernel.messaging import EventBroker, build_event_broker
 from tian_kernel.observability import FastORJSONResponse, attach_kernel_probes, configure_structured_logging
 
 
@@ -43,6 +48,23 @@ class InMemoryLeaseLock:
         existing = self._locks.get(lock_key)
         if existing is not None and existing[0] == owner_id:
             self._locks.pop(lock_key, None)
+
+
+class ValkeyLeaseLock:
+    """Valkey/Redis SET NX PX distributed lease lock for multi-replica scheduler pods."""
+
+    def __init__(self, redis_client: Any) -> None:
+        self._redis = redis_client
+
+    async def acquire(self, lock_key: str, owner_id: str, ttl_seconds: float) -> bool:
+        ttl_ms = max(1000, int(ttl_seconds * 1000))
+        res = await self._redis.set(lock_key, owner_id, nx=True, px=ttl_ms)
+        return bool(res)
+
+    async def release(self, lock_key: str, owner_id: str) -> None:
+        val = await self._redis.get(lock_key)
+        if val is not None and (val.decode("utf-8") if isinstance(val, bytes) else str(val)) == owner_id:
+            await self._redis.delete(lock_key)
 
 
 class JobCreateRequest(BaseModel):
@@ -80,19 +102,70 @@ def create_scheduler_app(
     *,
     broker: EventBroker | None = None,
     lease_lock: DistributedLeaseLock | None = None,
+    valkey_url: str | None = None,
 ) -> FastAPI:
     configure_structured_logging("scheduler-service")
-    event_broker: EventBroker = broker or InMemoryEventBroker()
-    lock: DistributedLeaseLock = lease_lock or InMemoryLeaseLock()
+    event_broker: EventBroker = broker or build_event_broker()
+    resolved_valkey = valkey_url if valkey_url is not None else os.getenv("VALKEY_URL", "").strip()
+    valkey_client: Any = None
+    if resolved_valkey:
+        try:
+            import redis.asyncio as aioredis
+
+            valkey_client = aioredis.from_url(resolved_valkey, decode_responses=True)
+        except Exception:
+            valkey_client = None
+
+    lock: DistributedLeaseLock = lease_lock or (
+        ValkeyLeaseLock(valkey_client) if valkey_client is not None else InMemoryLeaseLock()
+    )
     jobs: dict[str, ScheduledJobSpec] = {}
     runs: deque[JobRunAudit] = deque(maxlen=1000)
     dispatched_batches: deque[TenantFanoutBatch] = deque(maxlen=1000)
 
+    async def _persist_job(spec: ScheduledJobSpec) -> None:
+        if valkey_client is not None:
+            try:
+                await valkey_client.hset("tian:scheduler:jobs", spec.job_id, spec.model_dump_json())
+            except Exception:
+                pass
+
+    async def _persist_run(audit: JobRunAudit) -> None:
+        if valkey_client is not None:
+            try:
+                await valkey_client.lpush("tian:scheduler:runs", audit.model_dump_json())
+                await valkey_client.ltrim("tian:scheduler:runs", 0, 999)
+            except Exception:
+                pass
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        if valkey_client is not None:
+            try:
+                raw_jobs = await valkey_client.hgetall("tian:scheduler:jobs")
+                for jid, raw in raw_jobs.items():
+                    jobs[jid] = ScheduledJobSpec.model_validate_json(raw)
+                raw_runs = await valkey_client.lrange("tian:scheduler:runs", 0, 999)
+                for raw in reversed(raw_runs):
+                    runs.append(JobRunAudit.model_validate_json(raw))
+            except Exception:
+                pass
+        try:
+            yield
+        finally:
+            if valkey_client is not None:
+                try:
+                    await valkey_client.aclose()
+                except Exception:
+                    pass
+
     app = FastAPI(
         title="Tian-Admin v2 Distributed Scheduler Service",
-        version="0.2.0",
+        version="0.3.0",
         default_response_class=FastORJSONResponse,
+        lifespan=lifespan,
     )
+    install_service_auth(app)
     app.state.broker = event_broker
     app.state.jobs = jobs
     app.state.runs = runs
@@ -120,6 +193,7 @@ def create_scheduler_app(
             enabled=body.enabled,
         )
         jobs[job_id] = spec
+        await _persist_job(spec)
         return spec.model_dump(mode="json")
 
     @app.get("/api/v1/scheduler/jobs")
@@ -136,6 +210,7 @@ def create_scheduler_app(
             raise HTTPException(status_code=404, detail="Scheduled job not found.")
         updated = spec.model_copy(update={"enabled": enabled})
         jobs[job_id] = updated
+        await _persist_job(updated)
         return updated.model_dump(mode="json")
 
     @app.post("/api/v1/scheduler/jobs/{job_id}/trigger")
@@ -161,6 +236,7 @@ def create_scheduler_app(
                 finished_at=datetime.now(UTC),
             )
             runs.append(audit)
+            await _persist_run(audit)
             return audit.model_dump(mode="json")
 
         started = datetime.now(UTC)
@@ -225,6 +301,7 @@ def create_scheduler_app(
             finished_at=datetime.now(UTC),
         )
         runs.append(audit)
+        await _persist_run(audit)
         return audit.model_dump(mode="json")
 
     @app.get("/api/v1/scheduler/runs")

@@ -16,9 +16,10 @@ from fastapi import APIRouter, Depends, Query, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from tian_auth_sdk.context import TenantContext
 from tian_auth_sdk.token import decrypt_field, encrypt_field
 
-from iam_service.api.deps import IAMContainer, get_container, get_session
+from iam_service.api.deps import IAMContainer, get_container, get_session, require_actor_ctx
 from iam_service.exceptions import ConflictError, IAMError, NotFoundError
 from iam_service.models.storage import StorageConfig, StoredFile
 from iam_service.services.storage_service import (
@@ -158,6 +159,7 @@ def _safe_filename(name: str) -> str:
 
 @router.get("/storage-configs", response_model=list[StorageConfigOut])
 async def list_storage_configs(
+    _ctx: TenantContext = Depends(require_actor_ctx),
     session: AsyncSession = Depends(get_session),
 ) -> list[StorageConfigOut]:
     cfgs = list(
@@ -185,6 +187,7 @@ async def list_storage_configs(
 @router.post("/storage-configs", response_model=StorageConfigOut, status_code=status.HTTP_201_CREATED)
 async def create_storage_config(
     payload: StorageConfigCreate,
+    _ctx: TenantContext = Depends(require_actor_ctx),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> StorageConfigOut:
@@ -229,6 +232,7 @@ async def create_storage_config(
 async def update_storage_config(
     config_id: str,
     payload: StorageConfigUpdate,
+    _ctx: TenantContext = Depends(require_actor_ctx),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> StorageConfigOut:
@@ -276,6 +280,7 @@ async def update_storage_config(
 @router.post("/storage-configs/{config_id}/set-default", response_model=StorageConfigOut)
 async def set_default_storage_config(
     config_id: str,
+    _ctx: TenantContext = Depends(require_actor_ctx),
     session: AsyncSession = Depends(get_session),
 ) -> StorageConfigOut:
     cfg = await session.get(StorageConfig, config_id)
@@ -297,6 +302,7 @@ async def set_default_storage_config(
 @router.delete("/storage-configs/{config_id}")
 async def delete_storage_config(
     config_id: str,
+    _ctx: TenantContext = Depends(require_actor_ctx),
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
     cfg = await session.get(StorageConfig, config_id)
@@ -349,6 +355,7 @@ def _parse_multipart(
 @router.post("/files/upload", response_model=StoredFileOut, status_code=status.HTTP_201_CREATED)
 async def upload_file(
     request: Request,
+    ctx: TenantContext = Depends(require_actor_ctx),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> StoredFileOut:
@@ -403,8 +410,8 @@ async def upload_file(
     await put_object_bytes(cfg, secret_key, object_key, data, content_type)
 
     rec = StoredFile(
-        tenant_id=tenant_id or None,
-        root_tenant_id=tenant_id or None,
+        tenant_id=tenant_id or ctx.effective_tenant_id,
+        root_tenant_id=ctx.root_tenant_id,
         storage_config_id=cfg.id,
         provider_type=cfg.provider_type,
         bucket=cfg.bucket,
@@ -415,7 +422,7 @@ async def upload_file(
         content_type=content_type,
         size_bytes=len(data),
         sha256=hashlib.sha256(data).hexdigest(),
-        uploaded_by="system",
+        uploaded_by=ctx.user_id,
     )
     session.add(rec)
     await session.flush()
@@ -428,9 +435,12 @@ async def list_files(
     biz_id: str | None = Query(default=None),
     storage_config_id: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
+    ctx: TenantContext = Depends(require_actor_ctx),
     session: AsyncSession = Depends(get_session),
 ) -> list[StoredFileOut]:
     stmt = select(StoredFile).order_by(StoredFile.created_at.desc()).limit(limit)
+    if not ctx.allow_subtree_read:
+        stmt = stmt.where(StoredFile.root_tenant_id == ctx.root_tenant_id)
     if biz_type:
         stmt = stmt.where(StoredFile.biz_type == biz_type.upper())
     if biz_id:
@@ -483,12 +493,15 @@ async def download_file_content(
 @router.delete("/files/{file_id}")
 async def delete_file(
     file_id: str,
+    ctx: TenantContext = Depends(require_actor_ctx),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> dict[str, Any]:
     rec = await session.get(StoredFile, file_id)
     if rec is None:
         raise NotFoundError("文件不存在")
+    if not ctx.allow_subtree_read and rec.root_tenant_id and rec.root_tenant_id != ctx.root_tenant_id:
+        raise IAMError("无权删除其他租户的文件", code="CROSS_TENANT_FORBIDDEN", status_code=403)
     cfg = await session.get(StorageConfig, rec.storage_config_id)
     if cfg is not None:
         secret_key = (

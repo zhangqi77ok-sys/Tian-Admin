@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, status
 from pydantic import BaseModel, Field
+from tian_auth_sdk.service_auth import install_service_auth
 from tian_auth_sdk.context import ActorType, TenantContext
 from tian_contracts.ai import (
     HitlApprovalTicket,
@@ -25,7 +28,7 @@ from tian_contracts.ai import (
 from tian_contracts.events import DomainEventEnvelope, EventSubjects
 from tian_contracts.plugins import PluginManifest, PluginMenuSpec, PluginRouteSpec, PluginTier
 from tian_kernel.authz import AuthzViolationError, HybridAuthzEngine
-from tian_kernel.messaging import EventBroker, InMemoryEventBroker
+from tian_kernel.messaging import EventBroker, build_event_broker
 from tian_kernel.observability import FastORJSONResponse, attach_kernel_probes, configure_structured_logging
 
 AI_PLUGIN_MANIFEST = PluginManifest(
@@ -132,10 +135,20 @@ class TextToFormRequest(BaseModel):
 ToolExecutor = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 
 
-def create_ai_app(*, broker: EventBroker | None = None) -> FastAPI:
+def create_ai_app(*, broker: EventBroker | None = None, valkey_url: str | None = None) -> FastAPI:
     configure_structured_logging("ai-service")
-    event_broker: EventBroker = broker or InMemoryEventBroker()
+    event_broker: EventBroker = broker or build_event_broker()
     authz = HybridAuthzEngine()
+
+    resolved_valkey = valkey_url if valkey_url is not None else os.getenv("VALKEY_URL", "").strip()
+    valkey_client: Any = None
+    if resolved_valkey:
+        try:
+            import redis.asyncio as aioredis
+
+            valkey_client = aioredis.from_url(resolved_valkey, decode_responses=True)
+        except Exception:
+            valkey_client = None
 
     routes: dict[str, ModelRouteSpec] = {
         "default-llm": ModelRouteSpec(
@@ -177,11 +190,58 @@ def create_ai_app(*, broker: EventBroker | None = None) -> FastAPI:
         "forms.batch_update": _exec_forms_batch_update,
     }
 
+    async def _persist_quota(q: TenantTokenQuota) -> None:
+        if valkey_client is not None:
+            try:
+                await valkey_client.hset("tian:ai:quotas", q.tenant_id, q.model_dump_json())
+            except Exception:
+                pass
+
+    async def _persist_chunk(ch: RagChunk) -> None:
+        if valkey_client is not None:
+            try:
+                await valkey_client.rpush("tian:ai:rag_chunks", ch.model_dump_json())
+            except Exception:
+                pass
+
+    async def _persist_ticket(t: HitlApprovalTicket) -> None:
+        if valkey_client is not None:
+            try:
+                await valkey_client.hset("tian:ai:hitl_tickets", t.ticket_id, t.model_dump_json())
+            except Exception:
+                pass
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        if valkey_client is not None:
+            try:
+                raw_quotas = await valkey_client.hgetall("tian:ai:quotas")
+                for tid, raw in raw_quotas.items():
+                    quotas[tid] = TenantTokenQuota.model_validate_json(raw)
+                raw_chunks = await valkey_client.lrange("tian:ai:rag_chunks", 0, -1)
+                for raw in raw_chunks:
+                    rag_chunks.append(RagChunk.model_validate_json(raw))
+                raw_tickets = await valkey_client.hgetall("tian:ai:hitl_tickets")
+                for tid, raw in raw_tickets.items():
+                    hitl_tickets[tid] = HitlApprovalTicket.model_validate_json(raw)
+            except Exception:
+                pass
+        try:
+            yield
+        finally:
+            if valkey_client is not None:
+                try:
+                    await valkey_client.aclose()
+                except Exception:
+                    pass
+
     app = FastAPI(
         title="Tian-Admin v2 AI-Native Service",
-        version="0.2.0",
+        version="0.3.0",
         default_response_class=FastORJSONResponse,
+        lifespan=lifespan,
     )
+    install_service_auth(app)
     app.state.broker = event_broker
     app.state.quotas = quotas
     app.state.rag_chunks = rag_chunks
@@ -199,6 +259,7 @@ def create_ai_app(*, broker: EventBroker | None = None) -> FastAPI:
     @app.post("/api/v1/ai/quotas")
     async def set_quota(body: TenantTokenQuota) -> dict[str, Any]:
         quotas[body.tenant_id] = body
+        await _persist_quota(body)
         return body.model_dump(mode="json")
 
     @app.post("/api/v1/ai/completions")
@@ -222,6 +283,7 @@ def create_ai_app(*, broker: EventBroker | None = None) -> FastAPI:
             }
         )
         quotas[body.tenant_id] = updated
+        await _persist_quota(updated)
         return {
             "route_id": route.route_id,
             "provider": route.provider,
@@ -246,6 +308,7 @@ def create_ai_app(*, broker: EventBroker | None = None) -> FastAPI:
             embedding=_deterministic_embed(f"{body.title} {body.content}"),
         )
         rag_chunks.append(chunk)
+        await _persist_chunk(chunk)
         return {"chunk_id": chunk.chunk_id, "tenant_id": chunk.tenant_id}
 
     @app.post("/api/v1/ai/rag/search")
@@ -335,6 +398,7 @@ def create_ai_app(*, broker: EventBroker | None = None) -> FastAPI:
                 status="PENDING",
             )
             hitl_tickets[ticket.ticket_id] = ticket
+            await _persist_ticket(ticket)
             await event_broker.publish(
                 DomainEventEnvelope(
                     subject=EventSubjects.AI_HITL_REQUESTED,
@@ -377,6 +441,7 @@ def create_ai_app(*, broker: EventBroker | None = None) -> FastAPI:
             }
         )
         hitl_tickets[ticket_id] = resolved
+        await _persist_ticket(resolved)
         execution_output: dict[str, Any] = {}
         if decision == "APPROVED":
             execution_output = await tool_executors[ticket.tool_name](ticket.arguments)

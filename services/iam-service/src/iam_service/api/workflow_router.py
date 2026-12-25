@@ -24,6 +24,47 @@ from iam_service.models.workflow import WfDefinition, WfInstance, WfTask
 router = APIRouter(prefix="/api/v1/workflows", tags=["workflows"])
 
 
+def _normalize_graph_dsl(raw_dsl: dict[str, Any] | None) -> dict[str, Any]:
+    """Guarantee every persisted workflow node has valid id, type, data, and {x, y} position."""
+    dsl = raw_dsl if isinstance(raw_dsl, dict) else {}
+    raw_nodes = dsl.get("nodes") if isinstance(dsl.get("nodes"), list) else []
+    raw_edges = dsl.get("edges") if isinstance(dsl.get("edges"), list) else []
+
+    norm_nodes: list[dict[str, Any]] = []
+    for idx, item in enumerate(raw_nodes):
+        if not isinstance(item, dict):
+            continue
+        node = dict(item)
+        node["id"] = str(node.get("id") or f"node_{idx}")
+        data = node.get("data") if isinstance(node.get("data"), dict) else {}
+        node["data"] = data
+        node["type"] = str(data.get("nodeType") or node.get("type") or "approval")
+        pos = node.get("position")
+        if (
+            not isinstance(pos, dict)
+            or not isinstance(pos.get("x"), (int, float))
+            or not isinstance(pos.get("y"), (int, float))
+        ):
+            node["position"] = {"x": 60 + idx * 240, "y": 140}
+        norm_nodes.append(node)
+
+    norm_edges: list[dict[str, Any]] = []
+    for idx, item in enumerate(raw_edges):
+        if not isinstance(item, dict):
+            continue
+        src = item.get("source")
+        tgt = item.get("target")
+        if not src or not tgt:
+            continue
+        edge = dict(item)
+        edge["id"] = str(edge.get("id") or f"edge_{idx}_{src}_{tgt}")
+        edge["source"] = str(src)
+        edge["target"] = str(tgt)
+        norm_edges.append(edge)
+
+    return {"nodes": norm_nodes, "edges": norm_edges}
+
+
 class WfDefCreate(BaseModel):
     tenant_id: str
     wf_key: str = Field(min_length=2, max_length=64)
@@ -410,7 +451,7 @@ async def create_wf_definition(
         name=payload.name,
         description=payload.description,
         form_key=payload.form_key,
-        graph_dsl=payload.graph_dsl,
+        graph_dsl=_normalize_graph_dsl(payload.graph_dsl),
         is_published=False,
     )
     session.add(wf_def)
@@ -444,7 +485,7 @@ async def update_wf_definition(
     if payload.form_key is not None:
         wf_def.form_key = payload.form_key
     if payload.graph_dsl is not None:
-        wf_def.graph_dsl = payload.graph_dsl
+        wf_def.graph_dsl = _normalize_graph_dsl(payload.graph_dsl)
     await session.flush()
     await session.refresh(wf_def)
     return _def_out(wf_def)

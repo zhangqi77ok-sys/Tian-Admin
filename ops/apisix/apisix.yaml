@@ -74,6 +74,13 @@ routes:
         regex_uri:
           - "^/scheduler-api/(.*)"
           - "/$1"
+      limit-count:
+        count: 300
+        time_window: 60
+        key_type: var
+        key: remote_addr
+        rejected_code: 429
+        show_limit_quota_header: true
       response-rewrite:
         headers:
           set:
@@ -92,6 +99,13 @@ routes:
         regex_uri:
           - "^/ai-api/(.*)"
           - "/$1"
+      limit-count:
+        count: 300
+        time_window: 60
+        key_type: var
+        key: remote_addr
+        rejected_code: 429
+        show_limit_quota_header: true
       response-rewrite:
         headers:
           set:

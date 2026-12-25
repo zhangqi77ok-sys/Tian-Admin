@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import asc, desc, func, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from tian_auth_sdk.context import TenantContext
+from tian_auth_sdk.service_auth import install_service_auth
 from tian_contracts.events import DomainEventEnvelope, EventSubjects
 from tian_contracts.forms import FormIndexMapping, FormRecordSubmittedPayload
 from tian_contracts.workflows import WorkflowFinishedPayload
@@ -171,6 +172,7 @@ def create_form_app(
         default_response_class=FastORJSONResponse,
         lifespan=lifespan,
     )
+    install_service_auth(app)
     app.state.storage_router = storage_router
     app.state.broker = event_broker
 

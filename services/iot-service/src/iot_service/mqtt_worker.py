@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import socket
 import struct
 from collections.abc import Awaitable, Callable
@@ -31,9 +32,21 @@ def _encode_str(s: str) -> bytes:
     return struct.pack("!H", len(b)) + b
 
 
-def _build_connect(client_id: str, keepalive: int = 30) -> bytes:
-    var_hdr = _encode_str("MQTT") + bytes([0x04, 0x02]) + struct.pack("!H", keepalive)
+def _build_connect(
+    client_id: str,
+    keepalive: int = 30,
+    username: str | None = None,
+    password: str | None = None,
+) -> bytes:
+    flags = 0x02  # Clean Session
     payload = _encode_str(client_id)
+    if username:
+        flags |= 0x80
+        payload += _encode_str(username)
+        if password is not None:
+            flags |= 0x40
+            payload += _encode_str(password)
+    var_hdr = _encode_str("MQTT") + bytes([0x04, flags]) + struct.pack("!H", keepalive)
     body = var_hdr + payload
     return bytes([0x10]) + _encode_len(len(body)) + body
 
@@ -61,11 +74,21 @@ async def _read_remaining_len(reader: asyncio.StreamReader) -> int:
             return value
 
 
-def publish_mqtt_sync(host: str, port: int, topic: str, payload: dict[str, Any]) -> None:
+def publish_mqtt_sync(
+    host: str,
+    port: int,
+    topic: str,
+    payload: dict[str, Any],
+    *,
+    username: str | None = None,
+    password: str | None = None,
+) -> None:
     """Publish a single QoS-0 JSON message using stdlib socket (zero deps)."""
+    user = username if username is not None else os.getenv("MQTT_USERNAME") or None
+    pwd = password if password is not None else os.getenv("MQTT_PASSWORD") or None
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     with socket.create_connection((host, port), timeout=5) as sock:
-        sock.sendall(_build_connect("tian-iot-pub"))
+        sock.sendall(_build_connect("tian-iot-pub", username=user, password=pwd))
         ack = sock.recv(4)
         if len(ack) < 4 or ack[0] != 0x20 or ack[3] != 0x00:
             raise RuntimeError(f"MQTT CONNACK failed: {ack!r}")
@@ -83,11 +106,15 @@ class MQTTTelemetryWorker:
         port: int,
         topic: str | list[str],
         on_message: Callable[[str, dict[str, Any]], Awaitable[None]],
+        username: str | None = None,
+        password: str | None = None,
     ) -> None:
         self.host = host
         self.port = port
         self.topics = [topic] if isinstance(topic, str) else list(topic)
         self.on_message = on_message
+        self.username = username if username is not None else (os.getenv("MQTT_USERNAME") or None)
+        self.password = password if password is not None else (os.getenv("MQTT_PASSWORD") or None)
         self._stop = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self.connected = False
@@ -95,7 +122,14 @@ class MQTTTelemetryWorker:
     async def _run_once(self) -> None:
         reader, writer = await asyncio.open_connection(self.host, self.port)
         try:
-            writer.write(_build_connect("tian-iot-service-sub", keepalive=30))
+            writer.write(
+                _build_connect(
+                    "tian-iot-service-sub",
+                    keepalive=30,
+                    username=self.username,
+                    password=self.password,
+                )
+            )
             await writer.drain()
             hdr = await reader.readexactly(1)
             rlen = await _read_remaining_len(reader)

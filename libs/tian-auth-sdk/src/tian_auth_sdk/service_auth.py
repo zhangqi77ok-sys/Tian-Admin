@@ -1,0 +1,127 @@
+"""Reusable zero-trust JWT / HMAC internal-context authentication middleware for Tian microservices."""
+
+from __future__ import annotations
+
+import os
+import uuid
+from collections.abc import Iterable
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from tian_auth_sdk.context import TenantContext, tenant_context_scope
+from tian_auth_sdk.pep import INTERNAL_CONTEXT_HEADER
+from tian_auth_sdk.token import (
+    TokenConfig,
+    TokenError,
+    verify_access_token,
+    verify_internal_context,
+)
+
+DEFAULT_EXEMPT_PATHS = frozenset({"/healthz", "/readyz", "/metrics", "/openapi.json", "/docs", "/redoc"})
+
+
+def _build_ctx_from_claims(claims: dict) -> TenantContext:
+    user_id = str(claims.get("user_id") or claims.get("sub") or "")
+    actor_tid = str(claims.get("actor_tenant_id") or claims.get("effective_tenant_id") or claims.get("tenant_id") or "platform")
+    eff_tid = str(claims.get("effective_tenant_id") or actor_tid)
+    root_tid = str(claims.get("root_tenant_id") or eff_tid)
+    path = str(claims.get("effective_tenant_path") or f"/{root_tid}/")
+    return TenantContext(
+        user_id=user_id,
+        actor_tenant_id=actor_tid,
+        effective_tenant_id=eff_tid,
+        root_tenant_id=root_tid,
+        effective_tenant_path=path,
+        db_shard_key=str(claims.get("db_shard_key") or "shard_01"),
+        perm_version=int(claims.get("perm_version") or 1),
+        trace_id=str(claims.get("trace_id") or uuid.uuid4().hex),
+        allow_subtree_read=bool(claims.get("allow_subtree_read", False)),
+    )
+
+
+def install_service_auth(
+    app: FastAPI,
+    *,
+    exempt_paths: Iterable[str] = (),
+    exempt_prefixes: Iterable[str] = (),
+    ingest_key_prefixes: Iterable[str] = (),
+    enforce: bool | None = None,
+) -> None:
+    """Attach a zero-trust authentication middleware to a FastAPI microservice.
+
+    Accepts either:
+    - `X-Internal-Context`: HMAC-SHA256 signed TenantContext (verified via INTERNAL_AUTH_SECRET)
+    - `Authorization: Bearer <jwt>`: HS256 JWT issued by iam-service (verified via JWT_SECRET)
+    - Optional `X-IoT-Ingest-Key` for machine-to-machine ingest prefixes.
+    """
+    all_exempt_paths = DEFAULT_EXEMPT_PATHS | set(exempt_paths)
+    prefix_tuple = tuple(exempt_prefixes)
+    ingest_prefixes = tuple(ingest_key_prefixes)
+
+    @app.middleware("http")
+    async def _zero_trust_auth_middleware(request: Request, call_next):
+        if request.method == "OPTIONS":
+            return await call_next(request)
+
+        path = request.url.path
+        if path in all_exempt_paths or (prefix_tuple and path.startswith(prefix_tuple)):
+            return await call_next(request)
+
+        must_enforce = (
+            enforce
+            if enforce is not None
+            else os.getenv("SERVICE_AUTH_REQUIRED", "false").lower() in {"1", "true", "yes"}
+        )
+
+        # Machine-to-machine ingest key support (e.g. IoT HTTP edge gateways)
+        if ingest_prefixes and path.startswith(ingest_prefixes):
+            expected_key = os.getenv("IOT_INGEST_API_KEY", "").strip()
+            provided_key = request.headers.get("X-IoT-Ingest-Key", "").strip()
+            if expected_key and provided_key and provided_key == expected_key:
+                return await call_next(request)
+
+        internal_secret = os.getenv(
+            "INTERNAL_AUTH_SECRET",
+            os.getenv("IAM_INTERNAL_CONTEXT_SECRET", "dev-internal-context-hmac-secret-32bytes"),
+        )
+        jwt_secret = os.getenv("JWT_SECRET", "dev-iam-jwt-secret-change-in-production-32bytes")
+        jwt_issuer = os.getenv("JWT_ISSUER", "ehs-iam-service")
+
+        ctx: TenantContext | None = None
+        signed = request.headers.get(INTERNAL_CONTEXT_HEADER)
+        if signed:
+            try:
+                ctx = verify_internal_context(signed, internal_secret)
+            except Exception as exc:
+                return JSONResponse(status_code=401, content={"detail": f"Invalid internal context: {exc}"})
+        else:
+            auth = request.headers.get("Authorization", "")
+            if auth.lower().startswith("bearer "):
+                token = auth[7:].strip()
+                last_err: Exception | None = None
+                for candidate_iss in dict.fromkeys([jwt_issuer, "ehs-iam-service", "ehs-iam"]):
+                    try:
+                        claims = verify_access_token(
+                            token,
+                            TokenConfig(secret_key=jwt_secret, issuer=candidate_iss),
+                        )
+                        ctx = _build_ctx_from_claims(claims)
+                        last_err = None
+                        break
+                    except TokenError as exc:
+                        last_err = exc
+                if last_err is not None:
+                    return JSONResponse(status_code=401, content={"detail": str(last_err)})
+
+        if ctx is None:
+            if must_enforce:
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Authentication required: provide Authorization Bearer token or signed X-Internal-Context."},
+                )
+            return await call_next(request)
+
+        request.state.tenant_context = ctx
+        with tenant_context_scope(ctx):
+            return await call_next(request)

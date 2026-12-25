@@ -17,6 +17,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, s
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, func, insert, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from tian_auth_sdk.service_auth import install_service_auth
 from sqlalchemy.orm.attributes import flag_modified
 
 from iot_service.models import (
@@ -1174,6 +1175,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="Tian-Admin IoT Microservice", version="0.3.0", lifespan=lifespan)
+install_service_auth(app, ingest_key_prefixes=("/api/v1/iot/ingest/",))
 
 
 @app.get("/healthz")

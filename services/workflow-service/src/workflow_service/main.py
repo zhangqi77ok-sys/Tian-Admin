@@ -11,6 +11,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, status
 from pydantic import BaseModel, Field
+from tian_auth_sdk.service_auth import install_service_auth
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from tian_contracts.events import DomainEventEnvelope, EventSubjects
@@ -263,6 +264,7 @@ def create_workflow_app(
         default_response_class=FastORJSONResponse,
         lifespan=lifespan,
     )
+    install_service_auth(app)
     app.state.broker = event_broker
     app.state.rebac = rebac_provider
 

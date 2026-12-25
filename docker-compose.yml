@@ -77,8 +77,7 @@ services:
       - ./ops/apisix/apisix.yaml:/usr/local/apisix/conf/apisix.yaml:ro
     depends_on:
       - iam-service
-      - form-service
-      - workflow-service
+      - iot-service
       - scheduler-service
       - ai-service
 
@@ -140,12 +139,16 @@ services:
       context: .
       dockerfile: Dockerfile.backend
     container_name: tian-form-service
+    profiles: ["v2-split"]
     restart: unless-stopped
     command: ["uvicorn", "form_service.asgi:app", "--host", "0.0.0.0", "--port", "8003"]
     environment:
       FORM_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:-ehs_dev_password}@postgres:5432/tian_form_db
       AUTO_CREATE_SCHEMA: "true"
       NATS_URL: nats://nats:4222
+      SERVICE_AUTH_REQUIRED: ${SERVICE_AUTH_REQUIRED:-true}
+      JWT_SECRET: ${JWT_SECRET:-dev-iam-jwt-secret-change-in-production-32bytes}
+      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:-dev-internal-context-hmac-secret-32bytes}
     ports:
       - "${FORM_PORT:-8003}:8003"
     depends_on:
@@ -164,12 +167,16 @@ services:
       context: .
       dockerfile: Dockerfile.backend
     container_name: tian-workflow-service
+    profiles: ["v2-split"]
     restart: unless-stopped
     command: ["uvicorn", "workflow_service.asgi:app", "--host", "0.0.0.0", "--port", "8004"]
     environment:
       WORKFLOW_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:-ehs_dev_password}@postgres:5432/tian_workflow_db
       AUTO_CREATE_SCHEMA: "true"
       NATS_URL: nats://nats:4222
+      SERVICE_AUTH_REQUIRED: ${SERVICE_AUTH_REQUIRED:-true}
+      JWT_SECRET: ${JWT_SECRET:-dev-iam-jwt-secret-change-in-production-32bytes}
+      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:-dev-internal-context-hmac-secret-32bytes}
     ports:
       - "${WORKFLOW_PORT:-8004}:8004"
     depends_on:
@@ -193,6 +200,9 @@ services:
     environment:
       VALKEY_URL: redis://valkey:6379/0
       NATS_URL: nats://nats:4222
+      SERVICE_AUTH_REQUIRED: ${SERVICE_AUTH_REQUIRED:-true}
+      JWT_SECRET: ${JWT_SECRET:-dev-iam-jwt-secret-change-in-production-32bytes}
+      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:-dev-internal-context-hmac-secret-32bytes}
     ports:
       - "${SCHEDULER_PORT:-8005}:8005"
     depends_on:
@@ -214,10 +224,16 @@ services:
     restart: unless-stopped
     command: ["uvicorn", "ai_service.asgi:app", "--host", "0.0.0.0", "--port", "8006"]
     environment:
+      VALKEY_URL: redis://valkey:6379/0
       NATS_URL: nats://nats:4222
+      SERVICE_AUTH_REQUIRED: ${SERVICE_AUTH_REQUIRED:-true}
+      JWT_SECRET: ${JWT_SECRET:-dev-iam-jwt-secret-change-in-production-32bytes}
+      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:-dev-internal-context-hmac-secret-32bytes}
     ports:
       - "${AI_PORT:-8006}:8006"
     depends_on:
+      valkey:
+        condition: service_healthy
       nats:
         condition: service_healthy
     healthcheck:
@@ -236,9 +252,15 @@ services:
       IOT_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:-ehs_dev_password}@postgres:5432/tian_iot_db
       IOT_PORT: "8002"
       IOT_PLUGIN_DIR: /app/data/iot-plugins
+      SERVICE_AUTH_REQUIRED: ${SERVICE_AUTH_REQUIRED:-true}
+      JWT_SECRET: ${JWT_SECRET:-dev-iam-jwt-secret-change-in-production-32bytes}
+      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:-dev-internal-context-hmac-secret-32bytes}
+      IOT_INGEST_API_KEY: ${IOT_INGEST_API_KEY:-tian-iot-ingest-dev-key}
       MQTT_ENABLED: ${MQTT_ENABLED:-true}
       MQTT_HOST: ${MQTT_HOST:-mosquitto}
       MQTT_PORT: ${MQTT_PORT:-1883}
+      MQTT_USERNAME: ${MQTT_USERNAME:-tian_iot}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-tian_iot_mqtt_pass}
       MQTT_TOPIC: ${MQTT_TOPIC:-tian/+/telemetry}
     ports:
       - "${IOT_PORT:-8002}:8002"
@@ -247,15 +269,25 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      mosquitto:
+        condition: service_started
 
   mosquitto:
     image: eclipse-mosquitto:2
     container_name: ehs-mosquitto
     restart: unless-stopped
+    environment:
+      MQTT_USERNAME: ${MQTT_USERNAME:-tian_iot}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-tian_iot_mqtt_pass}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - "rm -f /mosquitto/data/pwfile && mosquitto_passwd -b -c /mosquitto/data/pwfile \"$$MQTT_USERNAME\" \"$$MQTT_PASSWORD\" && chown mosquitto:mosquitto /mosquitto/data/pwfile && chmod 600 /mosquitto/data/pwfile && exec /usr/sbin/mosquitto -c /mosquitto/config/mosquitto.conf"
     ports:
       - "${MQTT_PORT:-1883}:1883"
     volumes:
       - ./ops/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mosquitto_data:/mosquitto/data
 
   web:
     build:
@@ -290,3 +322,4 @@ volumes:
   ehs_uploads:
   rustfs_data:
   iot_plugins:
+  mosquitto_data:

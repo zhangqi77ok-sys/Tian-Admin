@@ -131,6 +131,100 @@ class DemoModbusDriver:
     return buf.getvalue()
 
 
+_ALLOWED_IMPORTS = frozenset({
+    "__future__",
+    "typing",
+    "math",
+    "json",
+    "struct",
+    "re",
+    "datetime",
+    "decimal",
+    "collections",
+    "itertools",
+    "functools",
+    "base64",
+    "binascii",
+    "hashlib",
+    "hmac",
+    "dataclasses",
+    "enum",
+})
+
+_FORBIDDEN_CALLS = frozenset({
+    "eval",
+    "exec",
+    "compile",
+    "__import__",
+    "open",
+    "input",
+    "getattr",
+    "setattr",
+    "delattr",
+    "globals",
+    "locals",
+    "vars",
+    "breakpoint",
+    "memoryview",
+})
+
+_FORBIDDEN_DUNDER_ATTRS = frozenset({
+    "__subclasses__",
+    "__bases__",
+    "__mro__",
+    "__globals__",
+    "__code__",
+    "__builtins__",
+    "__class__",
+    "__dict__",
+    "__import__",
+    "__loader__",
+    "__spec__",
+})
+
+
+def _validate_plugin_ast(tree: ast.AST, filename: str) -> None:
+    """Enforce static AST sandbox: allow only pure-data stdlib imports and block escape gadgets."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root_mod = alias.name.split(".", 1)[0]
+                if root_mod not in _ALLOWED_IMPORTS:
+                    raise ValueError(f"{filename} 禁止导入非安全模块: {alias.name}")
+        elif isinstance(node, ast.ImportFrom):
+            root_mod = (node.module or "").split(".", 1)[0]
+            if node.level > 0 or root_mod not in _ALLOWED_IMPORTS:
+                raise ValueError(f"{filename} 禁止导入非安全模块: {node.module or '.'}")
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.func.id in _FORBIDDEN_CALLS:
+                raise ValueError(f"{filename} 禁止调用高危内置函数: {node.func.id}")
+        elif isinstance(node, ast.Attribute) and node.attr in _FORBIDDEN_DUNDER_ATTRS:
+            raise ValueError(f"{filename} 禁止访问受限魔术属性: {node.attr}")
+
+
+def _build_safe_builtins() -> dict[str, Any]:
+    import builtins as _py_builtins
+
+    def _safe_import(name: str, globals_=None, locals_=None, fromlist=(), level: int = 0):
+        root_mod = name.split(".", 1)[0]
+        if level != 0 or root_mod not in _ALLOWED_IMPORTS:
+            raise ImportError(f"Sandbox blocked import of '{name}'")
+        return _py_builtins.__import__(name, globals_, locals_, fromlist, level)
+
+    safe_names = (
+        "abs", "all", "any", "bool", "bytes", "bytearray", "chr", "dict",
+        "divmod", "enumerate", "filter", "float", "frozenset", "hex", "int",
+        "isinstance", "issubclass", "iter", "len", "list", "map", "max", "min",
+        "next", "object", "ord", "pow", "range", "repr", "reversed", "round",
+        "set", "slice", "sorted", "str", "sum", "tuple", "type", "zip",
+        "Exception", "ValueError", "TypeError", "KeyError", "IndexError",
+        "RuntimeError", "ZeroDivisionError", "__build_class__",
+    )
+    allowed = {name: getattr(_py_builtins, name) for name in safe_names if hasattr(_py_builtins, name)}
+    allowed["__import__"] = _safe_import
+    return allowed
+
+
 def validate_and_save_plugin_zip(zip_bytes: bytes) -> dict[str, Any]:
     """Validate manifest.json & driver.py AST safely without executing untrusted code."""
     if not zip_bytes:
@@ -167,6 +261,8 @@ def validate_and_save_plugin_zip(zip_bytes: bytes) -> dict[str, Any]:
             tree = ast.parse(source, filename=py_name)
         except SyntaxError as exc:
             raise ValueError(f"{py_name} 语法错误: {exc}") from exc
+
+        _validate_plugin_ast(tree, py_name)
 
         cls_node = next(
             (node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == cls_name),
@@ -222,8 +318,11 @@ def load_plugin_driver(package_path: str | None, entry_point: str) -> Any:
             raise ValueError(f"插件包缺少驱动文件: {mod_name}.py")
         source = zf.read(py_name).decode("utf-8")
 
-    ns: dict[str, Any] = {}
-    exec(compile(source, py_name, "exec"), ns, ns)  # noqa: S102
+    tree = ast.parse(source, filename=py_name)
+    _validate_plugin_ast(tree, py_name)
+
+    ns: dict[str, Any] = {"__builtins__": _build_safe_builtins(), "__name__": mod_name}
+    exec(compile(tree, py_name, "exec"), ns, ns)  # noqa: S102
     cls = ns.get(cls_name)
     if cls is None:
         raise ValueError(f"驱动类 {cls_name} 不存在")
