@@ -18,6 +18,27 @@ services:
       timeout: 5s
       retries: 15
 
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.23.1-p3
+    container_name: tian-pgbouncer
+    restart: unless-stopped
+    environment:
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_USER: ${POSTGRES_USER:-ehs}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-ehs_dev_password}
+      POOL_MODE: transaction
+      MAX_CLIENT_CONN: "2000"
+      DEFAULT_POOL_SIZE: "40"
+      MAX_PREPARED_STATEMENTS: "200"
+      AUTH_TYPE: scram-sha-256
+      IGNORE_STARTUP_PARAMETERS: extra_float_digits
+    ports:
+      - "${PGBOUNCER_PORT:-6432}:5432"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   valkey:
     image: valkey/valkey:8-alpine
     container_name: ehs-valkey
@@ -89,7 +110,8 @@ services:
     restart: "no"
     command: ["python", "scripts/migrate_all.py"]
     environment:
-      IAM_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:-ehs_dev_password}@postgres:5432/ehs_iam_catalog_db
+      IAM_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:-ehs_dev_password}@pgbouncer:5432/ehs_iam_catalog_db
+      SERVICE_AUTH_REQUIRED: ${SERVICE_AUTH_REQUIRED:-true}
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:-dev-internal-context-hmac-secret-32bytes}
       JWT_SECRET: ${JWT_SECRET:-dev-iam-jwt-secret-change-in-production-32bytes}
       AUTO_SEED_DEMO: ${AUTO_SEED_DEMO:-true}
@@ -105,7 +127,8 @@ services:
     restart: unless-stopped
     command: ["uvicorn", "iam_service.asgi:app", "--host", "0.0.0.0", "--port", "8001"]
     environment:
-      IAM_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:-ehs_dev_password}@postgres:5432/ehs_iam_catalog_db
+      IAM_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:-ehs_dev_password}@pgbouncer:5432/ehs_iam_catalog_db
+      SERVICE_AUTH_REQUIRED: ${SERVICE_AUTH_REQUIRED:-true}
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:-dev-internal-context-hmac-secret-32bytes}
       IAM_INTERNAL_CONTEXT_SECRET: ${INTERNAL_AUTH_SECRET:-dev-internal-context-hmac-secret-32bytes}
       IAM_ACCESS_TOKEN_TTL_SECONDS: ${IAM_ACCESS_TOKEN_TTL_SECONDS:-86400}
@@ -124,6 +147,8 @@ services:
     depends_on:
       db-migrator:
         condition: service_completed_successfully
+      pgbouncer:
+        condition: service_started
       valkey:
         condition: service_healthy
       nats:
@@ -249,9 +274,10 @@ services:
     container_name: ehs-iot-service
     restart: unless-stopped
     environment:
-      IOT_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:-ehs_dev_password}@postgres:5432/tian_iot_db
+      IOT_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:-ehs_dev_password}@pgbouncer:5432/tian_iot_db
       IOT_PORT: "8002"
       IOT_PLUGIN_DIR: /app/data/iot-plugins
+      VALKEY_URL: redis://valkey:6379/0
       SERVICE_AUTH_REQUIRED: ${SERVICE_AUTH_REQUIRED:-true}
       JWT_SECRET: ${JWT_SECRET:-dev-iam-jwt-secret-change-in-production-32bytes}
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:-dev-internal-context-hmac-secret-32bytes}
@@ -268,6 +294,10 @@ services:
       - iot_plugins:/app/data/iot-plugins
     depends_on:
       postgres:
+        condition: service_healthy
+      pgbouncer:
+        condition: service_started
+      valkey:
         condition: service_healthy
       mosquitto:
         condition: service_started

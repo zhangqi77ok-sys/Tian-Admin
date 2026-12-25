@@ -1,11 +1,36 @@
 routes:
-  # Core IAM Control Plane (includes Console Forms & Workflows APIs) -> iam-service:8001
+  # Core IAM Control Plane -> iam-service:8001
   - id: iam-api-route
     name: iam-service-via-dns
     priority: 1
     uri: /iam-api/*
     upstream:
       type: roundrobin
+      retries: 1
+      timeout:
+        connect: 3
+        send: 10
+        read: 30
+      checks:
+        active:
+          type: http
+          http_path: /healthz
+          timeout: 3
+          healthy:
+            interval: 5
+            successes: 1
+          unhealthy:
+            interval: 5
+            http_failures: 3
+        passive:
+          type: http
+          healthy:
+            http_statuses: [200, 201, 204, 301, 302, 400, 401, 403, 404, 409, 422]
+            successes: 2
+          unhealthy:
+            http_statuses: [502, 503, 504]
+            http_failures: 5
+            timeouts: 5
       nodes:
         "iam-service:8001": 1
     plugins:
@@ -14,10 +39,10 @@ routes:
           - "^/iam-api/(.*)"
           - "/$1"
       limit-count:
-        count: 600
+        count: 1200
         time_window: 60
-        key_type: var
-        key: remote_addr
+        key_type: var_combination
+        key: "$http_x_tenant_id:$remote_addr"
         rejected_code: 429
         show_limit_quota_header: true
       response-rewrite:
@@ -31,6 +56,10 @@ routes:
     uri: /form-v2-api/*
     upstream:
       type: roundrobin
+      timeout:
+        connect: 3
+        send: 10
+        read: 30
       nodes:
         "form-service:8003": 1
     plugins:
@@ -38,6 +67,13 @@ routes:
         regex_uri:
           - "^/form-v2-api/(.*)"
           - "/$1"
+      limit-count:
+        count: 600
+        time_window: 60
+        key_type: var_combination
+        key: "$http_x_tenant_id:$remote_addr"
+        rejected_code: 429
+        show_limit_quota_header: true
       response-rewrite:
         headers:
           set:
@@ -49,6 +85,10 @@ routes:
     uri: /workflow-v2-api/*
     upstream:
       type: roundrobin
+      timeout:
+        connect: 3
+        send: 10
+        read: 30
       nodes:
         "workflow-service:8004": 1
     plugins:
@@ -56,6 +96,13 @@ routes:
         regex_uri:
           - "^/workflow-v2-api/(.*)"
           - "/$1"
+      limit-count:
+        count: 600
+        time_window: 60
+        key_type: var_combination
+        key: "$http_x_tenant_id:$remote_addr"
+        rejected_code: 429
+        show_limit_quota_header: true
       response-rewrite:
         headers:
           set:
@@ -67,6 +114,31 @@ routes:
     uri: /scheduler-api/*
     upstream:
       type: roundrobin
+      retries: 1
+      timeout:
+        connect: 3
+        send: 10
+        read: 30
+      checks:
+        active:
+          type: http
+          http_path: /healthz
+          timeout: 3
+          healthy:
+            interval: 5
+            successes: 1
+          unhealthy:
+            interval: 5
+            http_failures: 3
+        passive:
+          type: http
+          healthy:
+            http_statuses: [200, 201, 400, 401, 403, 404, 409, 422]
+            successes: 2
+          unhealthy:
+            http_statuses: [502, 503, 504]
+            http_failures: 5
+            timeouts: 5
       nodes:
         "scheduler-service:8005": 1
     plugins:
@@ -75,10 +147,10 @@ routes:
           - "^/scheduler-api/(.*)"
           - "/$1"
       limit-count:
-        count: 300
+        count: 600
         time_window: 60
-        key_type: var
-        key: remote_addr
+        key_type: var_combination
+        key: "$http_x_tenant_id:$remote_addr"
         rejected_code: 429
         show_limit_quota_header: true
       response-rewrite:
@@ -92,6 +164,31 @@ routes:
     uri: /ai-api/*
     upstream:
       type: roundrobin
+      retries: 1
+      timeout:
+        connect: 3
+        send: 15
+        read: 60
+      checks:
+        active:
+          type: http
+          http_path: /healthz
+          timeout: 3
+          healthy:
+            interval: 5
+            successes: 1
+          unhealthy:
+            interval: 5
+            http_failures: 3
+        passive:
+          type: http
+          healthy:
+            http_statuses: [200, 201, 400, 401, 403, 404, 422, 429]
+            successes: 2
+          unhealthy:
+            http_statuses: [502, 503, 504]
+            http_failures: 5
+            timeouts: 5
       nodes:
         "ai-service:8006": 1
     plugins:
@@ -100,10 +197,10 @@ routes:
           - "^/ai-api/(.*)"
           - "/$1"
       limit-count:
-        count: 300
+        count: 600
         time_window: 60
-        key_type: var
-        key: remote_addr
+        key_type: var_combination
+        key: "$http_x_tenant_id:$remote_addr"
         rejected_code: 429
         show_limit_quota_header: true
       response-rewrite:
@@ -117,6 +214,31 @@ routes:
     uri: /iot-api/*
     upstream:
       type: roundrobin
+      retries: 1
+      timeout:
+        connect: 3
+        send: 10
+        read: 30
+      checks:
+        active:
+          type: http
+          http_path: /healthz
+          timeout: 3
+          healthy:
+            interval: 5
+            successes: 1
+          unhealthy:
+            interval: 5
+            http_failures: 3
+        passive:
+          type: http
+          healthy:
+            http_statuses: [200, 201, 204, 400, 401, 403, 404, 409, 422]
+            successes: 2
+          unhealthy:
+            http_statuses: [502, 503, 504]
+            http_failures: 5
+            timeouts: 5
       nodes:
         "iot-service:8002": 1
     plugins:
@@ -125,10 +247,10 @@ routes:
           - "^/iot-api/(.*)"
           - "/$1"
       limit-count:
-        count: 600
+        count: 1200
         time_window: 60
-        key_type: var
-        key: remote_addr
+        key_type: var_combination
+        key: "$http_x_tenant_id:$remote_addr"
         rejected_code: 429
         show_limit_quota_header: true
       response-rewrite:
@@ -142,6 +264,10 @@ routes:
     uri: /s3/*
     upstream:
       type: roundrobin
+      timeout:
+        connect: 3
+        send: 30
+        read: 60
       nodes:
         "rustfs:9000": 1
     plugins:

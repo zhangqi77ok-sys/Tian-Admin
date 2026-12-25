@@ -593,6 +593,12 @@ class RBACCompilerService:
         else:
             row.perm_version += 1
         await session.flush()
+        try:
+            from tian_auth_sdk.revocation import get_revocation_store
+
+            await get_revocation_store().set_min_perm_version(user_id, root_tenant_id, row.perm_version)
+        except Exception:
+            pass
         return row.perm_version
 
     # ---- Internal Role & Scope Gathering ----

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from tian_auth_sdk.context import TenantContext
 
@@ -57,6 +57,7 @@ async def refresh_tokens(
 @router.post("/logout")
 async def logout(
     payload: LogoutRequest,
+    request: Request,
     ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
@@ -67,6 +68,18 @@ async def logout(
         refresh_token=payload.refresh_token,
         all_sessions=payload.all_sessions,
     )
+    auth_hdr = request.headers.get("Authorization", "")
+    if auth_hdr.lower().startswith("bearer "):
+        try:
+            import jwt as _pyjwt
+            from tian_auth_sdk.revocation import get_revocation_store
+
+            unverified = _pyjwt.decode(auth_hdr[7:].strip(), options={"verify_signature": False})
+            jti = unverified.get("jti")
+            if jti:
+                await get_revocation_store().revoke_jti(str(jti), ttl_seconds=86400)
+        except Exception:
+            pass
     return {"revoked_sessions": revoked}
 
 

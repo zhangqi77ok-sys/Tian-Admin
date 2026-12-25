@@ -17,6 +17,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, s
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, func, insert, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from tian_auth_sdk.governance import install_service_governance
 from tian_auth_sdk.service_auth import install_service_auth
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -148,12 +149,14 @@ class _TelemetryBatchWriter:
     def __init__(self, *, flush_interval: float = 0.1, max_batch_rows: int = 2000) -> None:
         self.flush_interval = flush_interval
         self.max_batch_rows = max_batch_rows
+        self.max_queue_rows = 50_000
         self._rows: list[dict[str, Any]] = []
         self._events: list[dict[str, Any]] = []
         self._shadows: dict[str, tuple[dict[str, Any], str, datetime]] = {}
         self._task: asyncio.Task[None] | None = None
         self._stop = asyncio.Event()
         self.flushed_rows = 0
+        self.dropped_backpressure = 0
 
     def enqueue(
         self,
@@ -161,7 +164,12 @@ class _TelemetryBatchWriter:
         shadow_updates: dict[str, tuple[dict[str, Any], str, datetime]],
         event_rows: list[dict[str, Any]] | None = None,
     ) -> None:
-        self._rows.extend(telemetry_rows)
+        if len(self._rows) >= self.max_queue_rows:
+            kept = [r for r in telemetry_rows if r.get("is_alarm")]
+            self.dropped_backpressure += len(telemetry_rows) - len(kept)
+            self._rows.extend(kept)
+        else:
+            self._rows.extend(telemetry_rows)
         if event_rows:
             self._events.extend(event_rows)
         for dev_id, (props, st, ts) in shadow_updates.items():
@@ -1222,6 +1230,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="Tian-Admin IoT Microservice", version="0.3.0", lifespan=lifespan)
+install_service_governance(app, service_name="iot-service")
 install_service_auth(app, ingest_key_prefixes=("/api/v1/iot/ingest/",))
 
 
@@ -1232,7 +1241,36 @@ async def healthz() -> dict[str, Any]:
         "service": "iot-service",
         "database": "tian_iot_db",
         "mqtt_connected": bool(_mqtt_worker and _mqtt_worker.connected),
+        "queue_depth": len(_batch_writer._rows),
+        "dropped_backpressure": _batch_writer.dropped_backpressure,
     }
+
+
+@app.get("/readyz")
+async def readyz() -> Response:
+    from fastapi.responses import JSONResponse
+
+    checks: dict[str, Any] = {
+        "queue_depth": len(_batch_writer._rows),
+        "dropped_backpressure": _batch_writer.dropped_backpressure,
+    }
+    ok = True
+    try:
+        async with SessionLocal() as sess:
+            await sess.execute(text("SELECT 1"))
+        checks["postgres"] = "ok"
+    except Exception as exc:
+        checks["postgres"] = f"error: {exc}"
+        ok = False
+    if os.getenv("MQTT_ENABLED", "false").lower() == "true":
+        checks["mqtt"] = "ok" if (_mqtt_worker and _mqtt_worker.connected) else "disconnected"
+    if len(_batch_writer._rows) > _batch_writer.max_queue_rows:
+        checks["backpressure"] = "overloaded"
+        ok = False
+    return JSONResponse(
+        status_code=200 if ok else 503,
+        content={"status": "ready" if ok else "degraded", "service": "iot-service", "checks": checks},
+    )
 
 
 class MqttTestPayload(BaseModel):

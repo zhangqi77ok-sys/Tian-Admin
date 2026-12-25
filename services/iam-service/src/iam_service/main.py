@@ -10,6 +10,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncEngine
 from tian_auth_sdk.events import EventBus, InMemoryEventBus
+from tian_auth_sdk.governance import install_service_governance
+from tian_auth_sdk.service_auth import install_service_auth
 from tian_auth_sdk.telemetry import (
     SPAN_ID_HEADER,
     TRACE_ID_HEADER,
@@ -118,6 +120,19 @@ def create_app(
     from tian_kernel.storage_router import DynamicEngineRegistry, StorageTopologyRouter
 
     attach_idempotency_middleware(app)
+    install_service_governance(app, service_name=cfg.service_name)
+    install_service_auth(
+        app,
+        exempt_paths={
+            "/api/v1/auth/login",
+            "/api/v1/auth/refresh",
+            "/api/v1/auth/api-key",
+            "/api/v1/auth/jwks",
+            "/.well-known/jwks.json",
+        },
+        exempt_prefixes=("/api/v1/auth/oidc",),
+        exempt_regexes=(r"^/api/v1/files/[^/]+/content$",),
+    )
     kernel_broker = InMemoryEventBroker()
     app.state.kernel_broker = kernel_broker
     app.state.config_center = DistributedConfigCenter(broker=kernel_broker)
@@ -155,8 +170,22 @@ def create_app(
         return {"status": "ok", "service": cfg.service_name}
 
     @app.get("/readyz", tags=["health"])
-    async def readyz() -> dict[str, str]:
-        return {"status": "ready", "service": cfg.service_name}
+    async def readyz() -> JSONResponse:
+        from sqlalchemy import text as _sa_text
+
+        checks: dict[str, str] = {}
+        ok = True
+        try:
+            async with db.session_factory() as sess:
+                await sess.execute(_sa_text("SELECT 1"))
+            checks["postgres"] = "ok"
+        except Exception as exc:
+            checks["postgres"] = f"error: {exc}"
+            ok = False
+        return JSONResponse(
+            status_code=200 if ok else 503,
+            content={"status": "ready" if ok else "degraded", "service": cfg.service_name, "checks": checks},
+        )
 
     app.include_router(tenant_router)
     app.include_router(org_router)

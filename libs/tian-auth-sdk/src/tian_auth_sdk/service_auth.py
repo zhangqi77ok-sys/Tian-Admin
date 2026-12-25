@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import uuid
 from collections.abc import Iterable
 
@@ -11,6 +12,7 @@ from fastapi.responses import JSONResponse
 
 from tian_auth_sdk.context import TenantContext, tenant_context_scope
 from tian_auth_sdk.pep import INTERNAL_CONTEXT_HEADER
+from tian_auth_sdk.revocation import RevocationStore, get_revocation_store
 from tian_auth_sdk.token import (
     TokenConfig,
     TokenError,
@@ -45,19 +47,17 @@ def install_service_auth(
     *,
     exempt_paths: Iterable[str] = (),
     exempt_prefixes: Iterable[str] = (),
+    exempt_regexes: Iterable[str] = (),
     ingest_key_prefixes: Iterable[str] = (),
     enforce: bool | None = None,
+    revocation_store: RevocationStore | None = None,
 ) -> None:
-    """Attach a zero-trust authentication middleware to a FastAPI microservice.
-
-    Accepts either:
-    - `X-Internal-Context`: HMAC-SHA256 signed TenantContext (verified via INTERNAL_AUTH_SECRET)
-    - `Authorization: Bearer <jwt>`: HS256 JWT issued by iam-service (verified via JWT_SECRET)
-    - Optional `X-IoT-Ingest-Key` for machine-to-machine ingest prefixes.
-    """
+    """Attach a zero-trust authentication & real-time revocation middleware to a FastAPI microservice."""
     all_exempt_paths = DEFAULT_EXEMPT_PATHS | set(exempt_paths)
     prefix_tuple = tuple(exempt_prefixes)
+    compiled_regexes = tuple(re.compile(p) for p in exempt_regexes)
     ingest_prefixes = tuple(ingest_key_prefixes)
+    rev_store = revocation_store
 
     @app.middleware("http")
     async def _zero_trust_auth_middleware(request: Request, call_next):
@@ -65,7 +65,11 @@ def install_service_auth(
             return await call_next(request)
 
         path = request.url.path
-        if path in all_exempt_paths or (prefix_tuple and path.startswith(prefix_tuple)):
+        if (
+            path in all_exempt_paths
+            or (prefix_tuple and path.startswith(prefix_tuple))
+            or any(rx.match(path) for rx in compiled_regexes)
+        ):
             return await call_next(request)
 
         must_enforce = (
@@ -113,6 +117,10 @@ def install_service_auth(
                         last_err = exc
                 if last_err is not None:
                     return JSONResponse(status_code=401, content={"detail": str(last_err)})
+                active_rev = rev_store or get_revocation_store()
+                revoked, reason = await active_rev.is_token_revoked(claims)
+                if revoked:
+                    return JSONResponse(status_code=401, content={"detail": reason})
 
         if ctx is None:
             if must_enforce:
