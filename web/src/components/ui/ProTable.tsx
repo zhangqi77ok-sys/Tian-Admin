@@ -37,6 +37,13 @@ interface ProTableProps<T> {
   maxHeightClass?: string;
   rowClassName?: (row: T) => string;
   ariaLabel?: string;
+  serverPagination?: {
+    page: number;
+    pageSize: number;
+    total: number;
+    onPageChange: (page: number) => void;
+    onPageSizeChange: (pageSize: number) => void;
+  };
 }
 
 const DENSITY_CELL_PADDING: Record<TableDensity, string> = {
@@ -64,6 +71,7 @@ export function ProTable<T>({
   maxHeightClass = 'max-h-[540px]',
   rowClassName,
   ariaLabel = '企业数据表格',
+  serverPagination,
 }: ProTableProps<T>) {
   const { themeSettings, updateThemeSettings } = useApp();
   const [page, setPage] = useState(1);
@@ -73,14 +81,16 @@ export function ProTable<T>({
 
   const activeSelected = selectedKeys ?? internalSelected;
   const setSelected = onSelectionChange ?? setInternalSelected;
-
-  const totalPages = Math.max(1, Math.ceil(data.length / pageSize));
-  const safePage = Math.min(page, totalPages);
+  const currentPageSize = serverPagination?.pageSize ?? pageSize;
+  const totalRecords = serverPagination?.total ?? data.length;
+  const totalPages = Math.max(1, Math.ceil(totalRecords / currentPageSize));
+  const safePage = Math.min(serverPagination?.page ?? page, totalPages);
 
   const pagedRows = useMemo(() => {
-    const start = (safePage - 1) * pageSize;
-    return data.slice(start, start + pageSize);
-  }, [data, safePage, pageSize]);
+    if (serverPagination) return data;
+    const start = (safePage - 1) * currentPageSize;
+    return data.slice(start, start + currentPageSize);
+  }, [data, safePage, currentPageSize, serverPagination]);
 
   const allVisibleKeys = useMemo(() => pagedRows.map((r) => rowKey(r)), [pagedRows, rowKey]);
   const allVisibleChecked =
@@ -311,7 +321,7 @@ export function ProTable<T>({
                               : 'text-left'
                         }`}
                       >
-                        {col.render(row, (safePage - 1) * pageSize + idx)}
+                        {col.render(row, (safePage - 1) * currentPageSize + idx)}
                       </td>
                     ))}
                   </tr>
@@ -325,14 +335,19 @@ export function ProTable<T>({
       {/* Pagination Footer */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#f0f0f0] bg-white px-4 py-2.5 text-[12.5px] text-black/65">
         <div>
-          共 <strong className="font-semibold text-black/88">{data.length}</strong> 条记录
+          共 <strong className="font-semibold text-black/88">{totalRecords}</strong> 条记录
         </div>
         <div className="flex items-center gap-2">
           <select
             aria-label="每页条数"
-            value={pageSize}
+            value={currentPageSize}
             onChange={(e) => {
-              setPageSize(Number(e.target.value));
+              const nextSize = Number(e.target.value);
+              if (serverPagination) {
+                serverPagination.onPageSizeChange(nextSize);
+                return;
+              }
+              setPageSize(nextSize);
               setPage(1);
             }}
             className="ant-input h-7 px-2 text-[12px]"
@@ -345,7 +360,13 @@ export function ProTable<T>({
           <button
             type="button"
             disabled={safePage <= 1}
-            onClick={() => setPage((p) => Math.max(1, p - 1))}
+            onClick={() => {
+              if (serverPagination) {
+                serverPagination.onPageChange(Math.max(1, safePage - 1));
+                return;
+              }
+              setPage((p) => Math.max(1, p - 1));
+            }}
             aria-label="上一页"
             className="ant-btn-default inline-flex h-7 w-7 items-center justify-center disabled:opacity-40"
           >
@@ -357,7 +378,13 @@ export function ProTable<T>({
           <button
             type="button"
             disabled={safePage >= totalPages}
-            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+            onClick={() => {
+              if (serverPagination) {
+                serverPagination.onPageChange(Math.min(totalPages, safePage + 1));
+                return;
+              }
+              setPage((p) => Math.min(totalPages, p + 1));
+            }}
             aria-label="下一页"
             className="ant-btn-default inline-flex h-7 w-7 items-center justify-center disabled:opacity-40"
           >

@@ -67,6 +67,11 @@ const FALLBACK_DICT: Record<string, Record<string, { label: string; tone: TagTon
     CRITICAL: { label: '重大风险 1级', tone: 'red' },
     MAJOR: { label: '重大风险 1级', tone: 'red' },
   },
+  iot_protocol: {
+    MQTT: { label: 'MQTT', tone: 'blue' },
+    HTTP: { label: 'HTTP', tone: 'cyan' },
+    MODBUS_TCP: { label: 'Modbus TCP', tone: 'purple' },
+  },
   sod_rule_type: {
     STATIC_ROLE: { label: '静态角色互斥', tone: 'blue' },
     DYNAMIC_ACTION: { label: '动态操作互斥', tone: 'purple' },

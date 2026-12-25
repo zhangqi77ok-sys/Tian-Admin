@@ -20,7 +20,7 @@ class IAMSettings(BaseSettings):
     jwt_secret: str = "dev-iam-jwt-secret-change-in-production-32bytes"
     jwt_algorithm: str = "HS256"
     jwt_issuer: str = "ehs-iam-service"
-    access_token_ttl_seconds: int = 900
+    access_token_ttl_seconds: int = 86400
     refresh_token_ttl_seconds: int = 604800
     internal_context_secret: str = "dev-internal-context-hmac-secret-32bytes"
     field_encryption_key: str = ""

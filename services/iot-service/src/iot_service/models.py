@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, String, Text, func
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.types import JSON
@@ -37,6 +37,7 @@ class IoTPlugin(IoTBase):
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     manifest_json: Mapped[dict[str, Any]] = mapped_column(PortableJSON, nullable=False, default=dict)
     config_schema: Mapped[dict[str, Any]] = mapped_column(PortableJSON, nullable=False, default=dict)
+    presence_policy: Mapped[dict[str, Any]] = mapped_column(PortableJSON, nullable=False, default=dict)
     package_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
     sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="ENABLED")
@@ -77,6 +78,8 @@ class IoTProduct(IoTBase):
         String(36), ForeignKey("iot_plugins.id", ondelete="SET NULL"), nullable=True
     )
     tsl_schema: Mapped[dict[str, Any]] = mapped_column(PortableJSON, nullable=False, default=dict)
+    presence_timeout_sec: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    report_interval_sec: Mapped[int | None] = mapped_column(Integer, nullable=True)
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="ACTIVE")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -99,7 +102,10 @@ class IoTDevice(IoTBase):
     category: Mapped[str] = mapped_column(String(64), nullable=False, default="SENSOR")
     protocol: Mapped[str] = mapped_column(String(32), nullable=False, default="MQTT")
     location: Mapped[str | None] = mapped_column(String(200), nullable=True)
-    status: Mapped[str] = mapped_column(String(24), nullable=False, default="ONLINE")
+    gateway_code: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="OFFLINE")
+    online_status: Mapped[str] = mapped_column(String(24), nullable=False, default="OFFLINE")
+    alarm_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     shadow_reported: Mapped[dict[str, Any]] = mapped_column(PortableJSON, nullable=False, default=dict)
     shadow_desired: Mapped[dict[str, Any]] = mapped_column(PortableJSON, nullable=False, default=dict)
@@ -127,3 +133,45 @@ class IoTTelemetry(IoTBase):
     )
 
     __table_args__ = (Index("ix_iot_telemetry_device_time", "device_id", "recorded_at"),)
+
+
+class IoTDeviceEvent(IoTBase):
+    """TSL event reported by a device, stored separately from metric telemetry."""
+
+    __tablename__ = "iot_device_events"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    device_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("iot_devices.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    event_code: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    event_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    level: Mapped[str] = mapped_column(String(16), nullable=False, default="WARN")
+    params_json: Mapped[dict[str, Any]] = mapped_column(PortableJSON, nullable=False, default=dict)
+    recorded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (Index("ix_iot_device_events_device_time", "device_id", "recorded_at"),)
+
+
+class IoTServiceCall(IoTBase):
+    """Operator-invoked TSL service call against a device."""
+
+    __tablename__ = "iot_service_calls"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    device_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("iot_devices.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    service_code: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    service_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    call_type: Mapped[str] = mapped_column(String(16), nullable=False, default="async")
+    params_json: Mapped[dict[str, Any]] = mapped_column(PortableJSON, nullable=False, default=dict)
+    result_json: Mapped[dict[str, Any]] = mapped_column(PortableJSON, nullable=False, default=dict)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="ACCEPTED")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (Index("ix_iot_service_calls_device_time", "device_id", "created_at"),)

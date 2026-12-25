@@ -86,7 +86,9 @@ async def main() -> None:
         t_list = time.perf_counter()
         list_resp = await client.get(f"{BASE_URL}/api/v1/iot/devices")
         list_ms = round((time.perf_counter() - t_list) * 1000.0, 2)
-        list_count = len(list_resp.json()) if list_resp.status_code == 200 else -1
+        list_body = list_resp.json() if list_resp.status_code == 200 else {}
+        list_rows = list_body.get("items", list_body) if isinstance(list_body, dict) else list_body
+        list_count = len(list_rows) if list_resp.status_code == 200 else -1
         print(f"[READ-PROBE] GET /api/v1/iot/devices -> {list_resp.status_code}, rows={list_count}, latency={list_ms}ms")
 
         # 2. Warm metadata cache with 10,000 devices

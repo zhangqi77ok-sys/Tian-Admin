@@ -109,6 +109,7 @@ services:
       IAM_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:-ehs_dev_password}@postgres:5432/ehs_iam_catalog_db
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:-dev-internal-context-hmac-secret-32bytes}
       IAM_INTERNAL_CONTEXT_SECRET: ${INTERNAL_AUTH_SECRET:-dev-internal-context-hmac-secret-32bytes}
+      IAM_ACCESS_TOKEN_TTL_SECONDS: ${IAM_ACCESS_TOKEN_TTL_SECONDS:-86400}
       JWT_SECRET: ${JWT_SECRET:-dev-iam-jwt-secret-change-in-production-32bytes}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
       VALKEY_URL: redis://valkey:6379/0

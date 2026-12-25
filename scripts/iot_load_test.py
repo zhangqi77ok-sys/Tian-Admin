@@ -178,15 +178,42 @@ async def setup_plugin_and_devices(client: httpx.AsyncClient) -> list[str]:
                     {"code": "voltage", "name": "电压", "data_type": "float", "unit": "V", "min": 200, "max": 240},
                     {"code": "vibration_rms", "name": "综合振动", "data_type": "float", "unit": "mm/s", "max": 3.5},
                 ],
-                "events": [],
-                "services": [],
+                "events": [
+                    {
+                        "code": "high_temp_alarm",
+                        "name": "高温越限告警",
+                        "level": "WARN",
+                        "output_params": [
+                            {"code": "current_temp", "name": "当前温度", "data_type": "float", "unit": "°C"}
+                        ],
+                    }
+                ],
+                "services": [
+                    {
+                        "code": "set_interval",
+                        "name": "设置上报周期",
+                        "call_type": "sync",
+                        "input_params": [
+                            {
+                                "code": "seconds",
+                                "name": "周期(秒)",
+                                "data_type": "int",
+                                "unit": "s",
+                                "required": True,
+                            }
+                        ],
+                        "output_params": [{"code": "ok", "name": "是否成功", "data_type": "bool"}],
+                    },
+                    {"code": "reboot", "name": "远程重启", "call_type": "async", "input_params": [], "output_params": []},
+                ],
             },
         },
     )
     if prod_resp.status_code == 201:
         product_id = prod_resp.json()["id"]
     else:
-        prods = (await client.get(f"{BASE_URL}/api/v1/iot/products")).json()
+        prod_body = (await client.get(f"{BASE_URL}/api/v1/iot/products")).json()
+        prods = prod_body.get("items", prod_body) if isinstance(prod_body, dict) else prod_body
         product_id = next(p["id"] for p in prods if p["product_code"] == "PROD-COMPLEX-GW")
 
     codes = [f"STRESS-DEV-{i:03d}" for i in range(1, DEVICE_COUNT + 1)]

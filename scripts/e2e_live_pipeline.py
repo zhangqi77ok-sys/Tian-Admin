@@ -191,7 +191,9 @@ def main() -> None:
 
         # 9. IoT Multi-Tenant Paged Query + Complex Plugin Ingest + Cross-Tenant Anti-Spoofing (through Nginx -> APISIX!)
         iot_devs = c.get("/iot-api/api/v1/iot/devices", params={"tenant_id": "MT-T001", "limit": 10}, headers=hdr)
-        step("Stage 9.1 IoT Multi-Tenant Paged Devices", iot_devs.status_code == 200 and len(iot_devs.json()) == 10)
+        iot_dev_body = iot_devs.json() if iot_devs.status_code == 200 else {}
+        iot_dev_rows = iot_dev_body.get("items", iot_dev_body) if isinstance(iot_dev_body, dict) else iot_dev_body
+        step("Stage 9.1 IoT Multi-Tenant Paged Devices", iot_devs.status_code == 200 and len(iot_dev_rows) == 10)
 
         iot_ok = c.post(
             "/iot-api/api/v1/iot/plugins/complex-industrial-gw/ingest",
@@ -213,7 +215,9 @@ def main() -> None:
         )
 
         iot_tel = c.get("/iot-api/api/v1/iot/telemetry", params={"tenant_id": "MT-T001", "limit": 5}, headers=hdr)
-        step("Stage 9.3 IoT Multi-Tenant Telemetry Query", iot_tel.status_code == 200 and len(iot_tel.json()) > 0)
+        iot_tel_body = iot_tel.json() if iot_tel.status_code == 200 else {}
+        iot_tel_rows = iot_tel_body.get("items", iot_tel_body) if isinstance(iot_tel_body, dict) else iot_tel_body
+        step("Stage 9.3 IoT Multi-Tenant Telemetry Query", iot_tel.status_code == 200 and len(iot_tel_rows) > 0)
 
         # Cleanup temporary E2E form definition
         c.delete(f"/iam-api/api/v1/forms/definitions/{fdef_id}", headers=hdr)

@@ -322,6 +322,16 @@ async def _seed_dictionaries(session: AsyncSession, container: IAMContainer) -> 
             ],
         ),
         (
+            "iot_protocol",
+            "物联网协议类型",
+            "协议插件新增时可选的设备接入协议",
+            [
+                ("MQTT", "MQTT", "blue", 1),
+                ("HTTP", "HTTP", "cyan", 2),
+                ("MODBUS_TCP", "Modbus TCP", "purple", 3),
+            ],
+        ),
+        (
             "open_api_scope",
             "开放接口权限范围",
             "第三方应用可申请的 OpenAPI Scope",

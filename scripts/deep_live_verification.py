@@ -20,6 +20,14 @@ MQTT_PORT = 1883
 RESULTS: list[tuple[str, bool, str]] = []
 
 
+def page_items(payload: Any) -> list[Any]:
+    if isinstance(payload, dict) and isinstance(payload.get("items"), list):
+        return payload["items"]
+    if isinstance(payload, list):
+        return payload
+    return []
+
+
 def record(name: str, ok: bool, detail: str = "") -> None:
     RESULTS.append((name, ok, detail))
     tag = "PASS" if ok else "FAIL"
@@ -561,14 +569,15 @@ def main() -> int:
         record("3.1 IoT MQTT worker connected to Mosquitto", mqtt_ok, f"status={health.status_code} body={health.text[:160]}")
 
         devices = web.get("/iot-api/api/v1/iot/devices", headers={"Authorization": hdr["Authorization"]}, params={"tenant_id": "MT-T001", "limit": 20})
-        device_rows = devices.json() if devices.status_code == 200 else []
+        device_rows = page_items(devices.json()) if devices.status_code == 200 else []
         mqtt_dev = next((d for d in device_rows if d.get("device_code")), None)
         record("3.2 Seeded IoT device available", mqtt_dev is not None, f"count={len(device_rows)}")
         console_like = web.get("/iot-api/api/v1/iot/devices", headers={"Authorization": hdr["Authorization"]}, params={"limit": 20})
+        console_rows = page_items(console_like.json()) if console_like.status_code == 200 else []
         record(
             "3.2b Super-admin IoT list without platform tenant header returns devices",
-            console_like.status_code == 200 and len(console_like.json()) > 0,
-            f"count={len(console_like.json()) if console_like.status_code==200 else console_like.text[:80]}",
+            console_like.status_code == 200 and len(console_rows) > 0,
+            f"count={len(console_rows) if console_like.status_code==200 else console_like.text[:80]}",
         )
         if mqtt_dev:
             marker = round(40 + (time.time() % 10), 2)
@@ -593,9 +602,16 @@ def main() -> int:
                     headers={"Authorization": hdr["Authorization"]},
                     params={"tenant_id": "MT-T001", "keyword": mqtt_dev["device_code"], "limit": 5},
                 )
-                rows = dlist.json() if dlist.status_code == 200 else []
+                rows = page_items(dlist.json()) if dlist.status_code == 200 else []
                 match = next((d for d in rows if d.get("device_code") == mqtt_dev["device_code"]), None)
-                last_shadow = (match or {}).get("shadow_reported") or {}
+                last_shadow = {}
+                if match and match.get("id"):
+                    detail = web.get(
+                        f"/iot-api/api/v1/iot/devices/{match['id']}",
+                        headers={"Authorization": hdr["Authorization"]},
+                    )
+                    if detail.status_code == 200:
+                        last_shadow = detail.json().get("shadow_reported") or {}
                 if str(last_shadow.get("temperature")) == str(marker) or last_shadow.get("temperature") == marker:
                     shadow_ok = True
                 tels = web.get(
@@ -603,7 +619,7 @@ def main() -> int:
                     headers={"Authorization": hdr["Authorization"]},
                     params={"tenant_id": "MT-T001", "device_id": mqtt_dev["id"], "limit": 20},
                 )
-                last_tel = tels.json() if tels.status_code == 200 else []
+                last_tel = page_items(tels.json()) if tels.status_code == 200 else []
                 if any(
                     t.get("metric_key") == "temperature" and str(t.get("metric_value")) == str(marker)
                     for t in last_tel

@@ -81,12 +81,12 @@ class MQTTTelemetryWorker:
         *,
         host: str,
         port: int,
-        topic: str,
+        topic: str | list[str],
         on_message: Callable[[str, dict[str, Any]], Awaitable[None]],
     ) -> None:
         self.host = host
         self.port = port
-        self.topic = topic
+        self.topics = [topic] if isinstance(topic, str) else list(topic)
         self.on_message = on_message
         self._stop = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
@@ -103,10 +103,11 @@ class MQTTTelemetryWorker:
             if hdr[0] != 0x20 or len(connack) < 2 or connack[1] != 0x00:
                 raise RuntimeError(f"Unexpected CONNACK: {hdr!r} {connack!r}")
 
-            writer.write(_build_subscribe(1, self.topic))
-            await writer.drain()
+            for idx, topic in enumerate(self.topics, start=1):
+                writer.write(_build_subscribe(idx, topic))
+                await writer.drain()
             self.connected = True
-            logger.info("MQTT connected to %s:%s, subscribed %s", self.host, self.port, self.topic)
+            logger.info("MQTT connected to %s:%s, subscribed %s", self.host, self.port, self.topics)
 
             last_ping = asyncio.get_running_loop().time()
             while not self._stop.is_set():

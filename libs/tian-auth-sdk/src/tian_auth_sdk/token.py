@@ -39,7 +39,7 @@ class TokenConfig(BaseModel):
 
     secret_key: str
     algorithm: str = "HS256"
-    access_token_ttl_seconds: int = 900
+    access_token_ttl_seconds: int = 86400
     refresh_token_ttl_seconds: int = 604800
     issuer: str = "ehs-iam"
     audience: str | None = None

@@ -13,6 +13,66 @@ from typing import Any
 
 PLUGIN_DIR = Path(os.getenv("IOT_PLUGIN_DIR", "/app/data/iot-plugins")).resolve()
 
+_UPLINK_RESERVED_KEYS = {
+    "ts",
+    "timestamp",
+    "sn",
+    "device_code",
+    "event",
+    "events",
+    "properties",
+    "frame_type",
+    "telemetry",
+    "devices",
+}
+
+
+class MqttJsonDriver:
+    """Built-in MQTT JSON codec: properties/events in, TSL service commands out."""
+
+    def start(self, config: dict[str, Any]) -> None:
+        self.config = config
+
+    def decode(self, raw_payload: dict[str, Any]) -> dict[str, Any]:
+        properties = raw_payload.get("properties")
+        if not isinstance(properties, dict):
+            properties = {
+                key: value
+                for key, value in raw_payload.items()
+                if key not in _UPLINK_RESERVED_KEYS
+            }
+        events: list[dict[str, Any]] = []
+        raw_events = raw_payload.get("events")
+        if isinstance(raw_payload.get("event"), dict):
+            events.append(raw_payload["event"])
+        if isinstance(raw_events, list):
+            events.extend(item for item in raw_events if isinstance(item, dict))
+        return {
+            "device_code": str(raw_payload.get("device_code") or raw_payload.get("sn") or ""),
+            "properties": properties,
+            "events": events,
+        }
+
+    def encode_command(self, service_code: str, params: dict[str, Any]) -> dict[str, Any]:
+        return {"service": service_code, "params": params}
+
+    def presence_policy(self) -> dict[str, Any]:
+        return {
+            "mode": "SESSION",
+            "timeout_sec": 90,
+            "miss_threshold": 3,
+            "supports_lwt": True,
+        }
+
+    def stop(self) -> None:
+        pass
+
+
+_BUILTIN_DRIVERS: dict[str, Any] = {
+    "driver:MqttJsonDriver": MqttJsonDriver(),
+    "MqttJsonDriver": MqttJsonDriver(),
+}
+
 
 def build_sample_plugin_zip() -> bytes:
     """Generate a ready-to-upload sample vendor plugin package (.zip)."""
@@ -52,6 +112,14 @@ class DemoModbusDriver:
 
     def encode_command(self, service_code: str, params: dict[str, Any]) -> dict[str, Any]:
         return {"cmd": service_code, "params": params}
+
+    def presence_policy(self) -> dict[str, Any]:
+        return {
+            "mode": "POLL",
+            "timeout_sec": 45,
+            "miss_threshold": 3,
+            "supports_lwt": False,
+        }
 
     def stop(self) -> None:
         pass
@@ -135,12 +203,17 @@ def validate_and_save_plugin_zip(zip_bytes: bytes) -> dict[str, Any]:
 _DRIVER_CACHE: dict[tuple[str, str], Any] = {}
 
 
-def load_plugin_driver(package_path: str, entry_point: str) -> Any:
-    """Load and cache a validated plugin driver instance from its saved .zip package."""
-    cache_key = (package_path, entry_point)
+def load_plugin_driver(package_path: str | None, entry_point: str) -> Any:
+    """Load a built-in codec or a validated plugin driver from its saved .zip package."""
+    builtin = _BUILTIN_DRIVERS.get(entry_point)
+    if builtin is not None and not package_path:
+        return builtin
+    cache_key = (package_path or "", entry_point)
     cached = _DRIVER_CACHE.get(cache_key)
     if cached is not None:
         return cached
+    if not package_path:
+        raise ValueError(f"插件驱动缺少程序包: {entry_point}")
 
     mod_name, cls_name = entry_point.split(":", 1)
     with zipfile.ZipFile(package_path, "r") as zf:
