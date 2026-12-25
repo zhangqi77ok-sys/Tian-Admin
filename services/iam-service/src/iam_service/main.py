@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncEngine
 from tian_auth_sdk.events import EventBus, InMemoryEventBus
 from tian_auth_sdk.governance import install_service_governance
+from tian_auth_sdk.plugin_kit import BackendPlugin, BackendPluginRegistry
 from tian_auth_sdk.service_auth import install_service_auth
 from tian_auth_sdk.telemetry import (
     SPAN_ID_HEADER,
@@ -187,22 +188,61 @@ def create_app(
             content={"status": "ready" if ok else "degraded", "service": cfg.service_name, "checks": checks},
         )
 
-    app.include_router(tenant_router)
-    app.include_router(org_router)
-    app.include_router(auth_router)
-    app.include_router(rbac_router)
-    app.include_router(governance_router)
-    app.include_router(deny_rule_router)
-    app.include_router(audit_router)
-    app.include_router(internal_router)
-    app.include_router(trace_router)
-    app.include_router(dict_router)
-    app.include_router(menu_router)
-    app.include_router(position_router)
-    app.include_router(form_router)
-    app.include_router(workflow_router)
-    app.include_router(storage_router)
-    app.include_router(platform_router)
+    # 通过插件注册中心按模块分组挂载，支持通过 DISABLED_PLUGINS 环境变量按需裁剪非内核能力
+    plugin_registry = BackendPluginRegistry()
+    plugin_registry.register(
+        BackendPlugin(
+            id="core-iam",
+            name="租户与零信任权限内核",
+            tier="L0_KERNEL",
+            description="租户树、组织岗位、认证鉴权、RBAC/ABAC、数据拒绝规则、菜单、字典与不可篡改审计",
+            routers=(
+                tenant_router,
+                org_router,
+                auth_router,
+                rbac_router,
+                governance_router,
+                deny_rule_router,
+                audit_router,
+                dict_router,
+                menu_router,
+                position_router,
+            ),
+        )
+    ).register(
+        BackendPlugin(
+            id="lowcode-forms",
+            name="动态表单引擎",
+            tier="L1_MODULE",
+            description="基于 JSON Schema 的表单设计、校验与业务数据台账",
+            routers=(form_router,),
+        )
+    ).register(
+        BackendPlugin(
+            id="lowcode-workflows",
+            name="审批流程引擎",
+            tier="L1_MODULE",
+            description="可视化审批流编排、条件分支、会签/或签与待办任务流转",
+            routers=(workflow_router,),
+        )
+    ).register(
+        BackendPlugin(
+            id="object-storage",
+            name="多渠道对象存储",
+            tier="L1_MODULE",
+            description="动态切换 RustFS/MinIO/OSS/本地存储并保护历史文件可访问性",
+            routers=(storage_router,),
+        )
+    ).register(
+        BackendPlugin(
+            id="observability-kernel",
+            name="全链路追踪与微内核管控",
+            tier="L0_KERNEL",
+            description="W3C Traceparent 链路排查、内部上下文接口与微内核配置",
+            routers=(internal_router, trace_router, platform_router),
+        )
+    )
+    plugin_registry.mount_all(app)
 
     return app
 

@@ -92,3 +92,40 @@ def test_iot_batch_writer_backpressure_preserves_alarms() -> None:
     assert writer.dropped_backpressure == 1
     assert len(writer._rows) == 3
     assert writer._rows[-1]["is_alarm"] is True
+
+
+@pytest.mark.asyncio
+async def test_backend_plugin_registry_mount_and_disable(monkeypatch) -> None:
+    from fastapi import APIRouter
+    from tian_auth_sdk.plugin_kit import BackendPlugin, BackendPluginRegistry
+
+    monkeypatch.setenv("DISABLED_PLUGINS", "opt-mod,core-kern")
+    r_core = APIRouter()
+    r_opt = APIRouter()
+
+    @r_core.get("/core-ping")
+    async def core_ping():
+        return {"ok": "core"}
+
+    @r_opt.get("/opt-ping")
+    async def opt_ping():
+        return {"ok": "opt"}
+
+    app = FastAPI()
+    reg = BackendPluginRegistry()
+    reg.register(BackendPlugin(id="core-kern", name="Kernel", tier="L0_KERNEL", routers=(r_core,)))
+    reg.register(BackendPlugin(id="opt-mod", name="Optional", tier="L1_MODULE", routers=(r_opt,)))
+    reg.mount_all(app)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        # L0_KERNEL cannot be disabled by env var
+        assert (await client.get("/core-ping")).status_code == 200
+        # L1_MODULE disabled via DISABLED_PLUGINS is not mounted
+        assert (await client.get("/opt-ping")).status_code == 404
+        # Introspection endpoint reports both plugins accurately
+        res = await client.get("/api/v1/system/plugins")
+        assert res.status_code == 200
+        by_id = {p["id"]: p for p in res.json()}
+        assert by_id["core-kern"]["enabled"] is True
+        assert by_id["opt-mod"]["enabled"] is False
+
