@@ -1069,59 +1069,106 @@ async def _ensure_presence_schema() -> None:
             )
         )
         await conn.execute(text("UPDATE iot_devices SET alarm_active = TRUE WHERE status = 'ALARM'"))
+        perf_ddls = [
+            "CREATE EXTENSION IF NOT EXISTS pg_trgm",
+            "CREATE INDEX IF NOT EXISTS ix_iot_telemetry_recorded_id_desc ON iot_telemetry (recorded_at DESC, id DESC)",
+            "CREATE INDEX IF NOT EXISTS ix_iot_telemetry_device_recorded_desc ON iot_telemetry (device_id, recorded_at DESC, id DESC)",
+            "CREATE INDEX IF NOT EXISTS ix_iot_telemetry_metric_recorded_desc ON iot_telemetry (metric_key, recorded_at DESC, id DESC)",
+            "CREATE INDEX IF NOT EXISTS ix_iot_telemetry_alarm_recorded_desc ON iot_telemetry (recorded_at DESC, id DESC) WHERE is_alarm IS TRUE",
+            "CREATE INDEX IF NOT EXISTS ix_iot_telemetry_metric_trgm ON iot_telemetry USING gin (metric_key gin_trgm_ops)",
+            "CREATE INDEX IF NOT EXISTS ix_iot_devices_created_id_desc ON iot_devices (created_at DESC, id DESC)",
+            "CREATE INDEX IF NOT EXISTS ix_iot_devices_online_status ON iot_devices (online_status)",
+            "CREATE INDEX IF NOT EXISTS ix_iot_devices_alarm_active ON iot_devices (id) WHERE alarm_active IS TRUE",
+            "CREATE INDEX IF NOT EXISTS ix_iot_devices_code_trgm ON iot_devices USING gin (device_code gin_trgm_ops)",
+            "CREATE INDEX IF NOT EXISTS ix_iot_devices_name_trgm ON iot_devices USING gin (name gin_trgm_ops)",
+            "CREATE INDEX IF NOT EXISTS ix_iot_devices_location_trgm ON iot_devices USING gin (location gin_trgm_ops)",
+            "ANALYZE iot_devices",
+            "ANALYZE iot_telemetry",
+        ]
+        for ddl in perf_ddls:
+            await conn.execute(text(ddl))
 
 
 async def sweep_device_presence(session: AsyncSession) -> dict[str, int]:
     products = {p.id: p for p in (await session.execute(select(IoTProduct))).scalars().all()}
     plugins = {p.id: p for p in (await session.execute(select(IoTPlugin))).scalars().all()}
-    devices = list((await session.execute(select(IoTDevice))).scalars().all())
-    by_code = {d.device_code: d for d in devices}
+    # Fetch only lightweight scalar columns (skip JSONB shadow/meta blobs to avoid OOM at 10k+ devices)
+    rows = (
+        await session.execute(
+            select(
+                IoTDevice.id,
+                IoTDevice.device_code,
+                IoTDevice.product_id,
+                IoTDevice.protocol,
+                IoTDevice.category,
+                IoTDevice.gateway_code,
+                IoTDevice.online_status,
+                IoTDevice.last_seen_at,
+            )
+        )
+    ).all()
+    by_code_status: dict[str, str] = {}
+    status_updates: dict[str, list[str]] = {"ONLINE": [], "OFFLINE": [], "GATEWAY_OFFLINE": []}
     now = datetime.now(UTC)
-    updated = 0
 
-    def _policy_for(dev: IoTDevice) -> dict[str, Any]:
-        prod = products.get(dev.product_id) if dev.product_id else None
+    def _policy_for(
+        protocol: str,
+        product_id: str | None,
+        category: str,
+        gateway_code: str | None,
+    ) -> dict[str, Any]:
+        prod = products.get(product_id) if product_id else None
         plugin = plugins.get(prod.plugin_id) if prod and prod.plugin_id else None
         plugin_policy = None
         if plugin is not None:
             plugin_policy = plugin.presence_policy or default_presence_policy(plugin.protocol)
         return resolve_presence_policy(
-            protocol=dev.protocol,
+            protocol=protocol,
             plugin_policy=plugin_policy,
             product_timeout_sec=prod.presence_timeout_sec if prod else None,
             product_interval_sec=prod.report_interval_sec if prod else None,
-            category=dev.category,
-            gateway_code=dev.gateway_code,
+            category=category,
+            gateway_code=gateway_code,
         )
 
-    for dev in devices:
-        if dev.gateway_code:
+    for did, code, prod_id, proto, cat, gw_code, cur_status, last_seen in rows:
+        if gw_code:
             continue
-        policy = _policy_for(dev)
-        new_status = (
-            "OFFLINE" if is_timed_out(dev.last_seen_at, int(policy["timeout_sec"]), now) else "ONLINE"
-        )
-        if (dev.online_status or "") != new_status:
-            dev.online_status = new_status
-            dev.status = new_status
-            updated += 1
+        policy = _policy_for(proto, prod_id, cat, None)
+        new_status = "OFFLINE" if is_timed_out(last_seen, int(policy["timeout_sec"]), now) else "ONLINE"
+        by_code_status[code] = new_status
+        if (cur_status or "") != new_status:
+            status_updates[new_status].append(did)
 
-    for dev in devices:
-        if not dev.gateway_code:
+    for did, code, prod_id, proto, cat, gw_code, cur_status, last_seen in rows:
+        if not gw_code:
             continue
-        policy = _policy_for(dev)
-        gateway = by_code.get(dev.gateway_code)
-        if gateway is None or (gateway.online_status or "") in {"OFFLINE", "GATEWAY_OFFLINE"}:
+        policy = _policy_for(proto, prod_id, cat, gw_code)
+        gw_status = by_code_status.get(gw_code)
+        if gw_status is None or gw_status in {"OFFLINE", "GATEWAY_OFFLINE"}:
             new_status = "GATEWAY_OFFLINE"
-        elif is_timed_out(dev.last_seen_at, int(policy["timeout_sec"]), now):
+        elif is_timed_out(last_seen, int(policy["timeout_sec"]), now):
             new_status = "OFFLINE"
         else:
             new_status = "ONLINE"
-        if (dev.online_status or "") != new_status:
-            dev.online_status = new_status
-            dev.status = new_status
-            updated += 1
-    await session.commit()
+        by_code_status[code] = new_status
+        if (cur_status or "") != new_status:
+            status_updates[new_status].append(did)
+
+    updated = 0
+    for target_status, ids in status_updates.items():
+        if not ids:
+            continue
+        updated += len(ids)
+        for i in range(0, len(ids), 1000):
+            chunk = ids[i : i + 1000]
+            await session.execute(
+                update(IoTDevice)
+                .where(IoTDevice.id.in_(chunk))
+                .values(online_status=target_status, status=target_status)
+            )
+    if updated > 0:
+        await session.commit()
     return {"updated": updated}
 
 
@@ -1209,28 +1256,35 @@ async def sweep_presence(session: AsyncSession = Depends(get_session)) -> dict[s
     return await sweep_device_presence(session)
 
 
+_SUMMARY_CACHE: tuple[float, dict[str, int]] | None = None
+_TELEMETRY_TOTAL_CACHE: tuple[float, int] | None = None
+
+
+def _invalidate_iot_count_caches() -> None:
+    global _SUMMARY_CACHE, _TELEMETRY_TOTAL_CACHE
+    _SUMMARY_CACHE = None
+    _TELEMETRY_TOTAL_CACHE = None
+
+
 @app.get("/api/v1/iot/summary")
 async def get_summary(session: AsyncSession = Depends(get_session)) -> dict[str, int]:
-    total = int((await session.execute(select(func.count(IoTDevice.id)))).scalar_one())
-    online = int(
-        (
-            await session.execute(select(func.count(IoTDevice.id)).where(IoTDevice.online_status == "ONLINE"))
-        ).scalar_one()
-    )
-    offline = int(
-        (
-            await session.execute(
-                select(func.count(IoTDevice.id)).where(
+    global _SUMMARY_CACHE
+    now_mono = time.monotonic()
+    if _SUMMARY_CACHE is not None and now_mono < _SUMMARY_CACHE[0]:
+        return _SUMMARY_CACHE[1]
+
+    dev_row = (
+        await session.execute(
+            select(
+                func.count(IoTDevice.id),
+                func.count(IoTDevice.id).filter(IoTDevice.online_status == "ONLINE"),
+                func.count(IoTDevice.id).filter(
                     IoTDevice.online_status.in_(("OFFLINE", "GATEWAY_OFFLINE"))
-                )
+                ),
+                func.count(IoTDevice.id).filter(IoTDevice.alarm_active.is_(True)),
             )
-        ).scalar_one()
-    )
-    alarm_devices = int(
-        (
-            await session.execute(select(func.count(IoTDevice.id)).where(IoTDevice.alarm_active.is_(True)))
-        ).scalar_one()
-    )
+        )
+    ).one()
     alarms = int(
         (
             await session.execute(select(func.count(IoTTelemetry.id)).where(IoTTelemetry.is_alarm.is_(True)))
@@ -1239,16 +1293,18 @@ async def get_summary(session: AsyncSession = Depends(get_session)) -> dict[str,
     tele = int((await session.execute(select(func.count(IoTTelemetry.id)))).scalar_one())
     plugins = int((await session.execute(select(func.count(IoTPlugin.id)))).scalar_one())
     products = int((await session.execute(select(func.count(IoTProduct.id)))).scalar_one())
-    return {
-        "total_devices": total,
-        "online_devices": online,
-        "offline_devices": offline,
-        "alarm_devices": alarm_devices,
+    result = {
+        "total_devices": int(dev_row[0] or 0),
+        "online_devices": int(dev_row[1] or 0),
+        "offline_devices": int(dev_row[2] or 0),
+        "alarm_devices": int(dev_row[3] or 0),
         "alarm_count": alarms,
         "telemetry_count": tele,
         "plugin_count": plugins,
         "product_count": products,
     }
+    _SUMMARY_CACHE = (now_mono + 3.0, result)
+    return result
 
 
 # ---------- Protocol Plugins ----------
@@ -1932,29 +1988,40 @@ async def list_telemetry(
     offset: int | None = Query(default=None, ge=0),
     session: AsyncSession = Depends(get_session),
 ) -> PageOut[TelemetryOut]:
+    global _TELEMETRY_TOTAL_CACHE
     effective_tid = tenant_id or request.headers.get("X-Tenant-Id") or None
     current, size, start = _resolve_page(page, page_size, limit, offset)
+    kw = keyword.strip() if keyword and keyword.strip() else None
+    mk = metric_key.strip() if metric_key and metric_key.strip() else None
+
     stmt = select(IoTTelemetry).order_by(desc(IoTTelemetry.recorded_at), desc(IoTTelemetry.id))
     count_stmt = select(func.count(IoTTelemetry.id))
-    joined_device = False
-    if effective_tid or (keyword and keyword.strip()):
-        stmt = stmt.join(IoTDevice, IoTDevice.id == IoTTelemetry.device_id)
-        count_stmt = count_stmt.join(IoTDevice, IoTDevice.id == IoTTelemetry.device_id)
-        joined_device = True
-    if effective_tid and joined_device:
-        stmt = stmt.where(IoTDevice.tenant_id == effective_tid)
-        count_stmt = count_stmt.where(IoTDevice.tenant_id == effective_tid)
-    if keyword and keyword.strip():
-        pattern = f"%{keyword.strip()}%"
-        cond = (
-            IoTDevice.device_code.ilike(pattern)
-            | IoTDevice.name.ilike(pattern)
-            | IoTTelemetry.metric_key.ilike(pattern)
+
+    if effective_tid:
+        stmt = stmt.join(IoTDevice, IoTDevice.id == IoTTelemetry.device_id).where(
+            IoTDevice.tenant_id == effective_tid
         )
+        count_stmt = count_stmt.join(IoTDevice, IoTDevice.id == IoTTelemetry.device_id).where(
+            IoTDevice.tenant_id == effective_tid
+        )
+
+    # Resolve matching device IDs first via pg_trgm GIN index to avoid cross-table OR full scans
+    if kw:
+        pattern = f"%{kw}%"
+        dev_match_stmt = select(IoTDevice.id).where(
+            IoTDevice.device_code.ilike(pattern) | IoTDevice.name.ilike(pattern)
+        )
+        if effective_tid:
+            dev_match_stmt = dev_match_stmt.where(IoTDevice.tenant_id == effective_tid)
+        matched_dev_ids = list((await session.execute(dev_match_stmt.limit(500))).scalars().all())
+        if matched_dev_ids:
+            cond = IoTTelemetry.device_id.in_(matched_dev_ids) | IoTTelemetry.metric_key.ilike(pattern)
+        else:
+            cond = IoTTelemetry.metric_key.ilike(pattern)
         stmt = stmt.where(cond)
         count_stmt = count_stmt.where(cond)
-    if metric_key and metric_key.strip():
-        mk = metric_key.strip()
+
+    if mk:
         stmt = stmt.where(IoTTelemetry.metric_key == mk)
         count_stmt = count_stmt.where(IoTTelemetry.metric_key == mk)
     if device_id:
@@ -1963,7 +2030,15 @@ async def list_telemetry(
     if alarm_only:
         stmt = stmt.where(IoTTelemetry.is_alarm.is_(True))
         count_stmt = count_stmt.where(IoTTelemetry.is_alarm.is_(True))
-    total = int((await session.execute(count_stmt)).scalar_one())
+
+    is_unfiltered = not (effective_tid or kw or mk or device_id or alarm_only)
+    now_mono = time.monotonic()
+    if is_unfiltered and _TELEMETRY_TOTAL_CACHE is not None and now_mono < _TELEMETRY_TOTAL_CACHE[0]:
+        total = _TELEMETRY_TOTAL_CACHE[1]
+    else:
+        total = int((await session.execute(count_stmt)).scalar_one())
+        if is_unfiltered:
+            _TELEMETRY_TOTAL_CACHE = (now_mono + 5.0, total)
     rows = list((await session.execute(stmt.limit(size).offset(start))).scalars().all())
     row_dev_ids = {r.device_id for r in rows}
     devs: dict[str, tuple[str, str, str | None]] = {}

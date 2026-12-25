@@ -104,12 +104,19 @@ def get_container(request: Request) -> IAMContainer:
 
 
 async def get_session(
+    request: Request,
     container: IAMContainer = Depends(get_container),
 ) -> AsyncIterator[AsyncSession]:
     async with container.db.session_factory() as session:
         try:
             yield session
-            await session.commit()
+            if (
+                request.method not in ("GET", "HEAD", "OPTIONS")
+                or session.new
+                or session.dirty
+                or session.deleted
+            ):
+                await session.commit()
         except Exception:
             await session.rollback()
             raise
