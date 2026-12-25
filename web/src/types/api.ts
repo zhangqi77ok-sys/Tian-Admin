@@ -57,6 +57,7 @@ export interface TokenPairResponse {
   db_shard_key: string;
   perm_version: number;
   mfa_verified: boolean;
+  is_super_admin?: boolean;
   signed_internal_context: string;
 }
 

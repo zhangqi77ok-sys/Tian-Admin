@@ -758,6 +758,7 @@ export const FormManagePage: React.FC = () => {
   const { session } = useApp();
   const [subTab, setSubTab] = useState<'defs' | 'designer' | 'records'>('defs');
   const [defs, setDefs] = useState<FormDefinition[]>([]);
+  const [boundWorkflowKeys, setBoundWorkflowKeys] = useState<Set<string>>(new Set());
   const [records, setRecords] = useState<FormRecordItem[]>([]);
   const [tenants, setTenants] = useState<TenantOut[]>([]);
   const [categoryOptions, setCategoryOptions] = useState<DictCategoryItem[]>([]);
@@ -812,15 +813,25 @@ export const FormManagePage: React.FC = () => {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [dRes, rRes, tRes, catRes] = await Promise.all([
+      const [dRes, rRes, tRes, catRes, wfRes] = await Promise.all([
         apiClient.get<FormDefinition[]>('/iam-api/api/v1/forms/definitions'),
         apiClient.get<FormRecordItem[]>('/iam-api/api/v1/forms/records'),
         apiClient.get<TenantOut[]>('/iam-api/api/v1/tenants'),
         apiClient
           .get<DictCategoryItem[]>('/iam-api/api/v1/dicts/items?type_code=form_category&tree=false')
           .catch(() => ({ data: [] as DictCategoryItem[] })),
+        apiClient
+          .get<Array<{ form_key?: string | null; is_published?: boolean }>>('/iam-api/api/v1/workflows/definitions')
+          .catch(() => ({ data: [] as Array<{ form_key?: string | null; is_published?: boolean }> })),
       ]);
       setDefs(dRes.data);
+      setBoundWorkflowKeys(
+        new Set(
+          wfRes.data
+            .filter((w) => w.is_published && w.form_key)
+            .map((w) => String(w.form_key))
+        )
+      );
       setRecords(rRes.data);
       setTenants(tRes.data);
       setCategoryOptions(catRes.data);
@@ -1048,6 +1059,7 @@ export const FormManagePage: React.FC = () => {
       title: submitTitle.trim() || `${previewDef.title} - ${new Date().toLocaleDateString()}`,
       reporter_id: session.user_id,
       form_data: values,
+      start_workflow: boundWorkflowKeys.has(previewDef.form_key),
     });
     setPreviewDef(null);
     setSubmitTitle('');

@@ -97,7 +97,9 @@ interface IoTSummary {
 }
 
 export const IotManagePage: React.FC = () => {
-  const { notifySuccess } = useApp();
+  const { notifySuccess, currentUser, session } = useApp();
+  const iotScope =
+    currentUser?.is_super_admin || session?.is_super_admin ? { omitTenantHeader: true } : undefined;
   const [subTab, setSubTab] = useState<'devices' | 'plugins' | 'products' | 'telemetry'>('devices');
   const [summary, setSummary] = useState<IoTSummary | null>(null);
   const [devices, setDevices] = useState<IoTDevice[]>([]);
@@ -163,11 +165,11 @@ export const IotManagePage: React.FC = () => {
       if (protocolFilter) qs.set('protocol', protocolFilter);
       const tQs = alarmOnly ? '?alarm_only=true&limit=100' : '?limit=100';
       const [sRes, dRes, pRes, prodRes, tRes] = await Promise.all([
-        apiClient.get<IoTSummary>('/iot-api/api/v1/iot/summary'),
-        apiClient.get<IoTDevice[]>(`/iot-api/api/v1/iot/devices?${qs.toString()}`),
-        apiClient.get<IoTPlugin[]>('/iot-api/api/v1/iot/plugins'),
-        apiClient.get<IoTProduct[]>('/iot-api/api/v1/iot/products'),
-        apiClient.get<IoTTelemetry[]>(`/iot-api/api/v1/iot/telemetry${tQs}`),
+        apiClient.get<IoTSummary>('/iot-api/api/v1/iot/summary', iotScope),
+        apiClient.get<IoTDevice[]>(`/iot-api/api/v1/iot/devices?${qs.toString()}`, iotScope),
+        apiClient.get<IoTPlugin[]>('/iot-api/api/v1/iot/plugins', iotScope),
+        apiClient.get<IoTProduct[]>('/iot-api/api/v1/iot/products', iotScope),
+        apiClient.get<IoTTelemetry[]>(`/iot-api/api/v1/iot/telemetry${tQs}`, iotScope),
       ]);
       setSummary(sRes.data);
       setDevices(dRes.data);
@@ -177,7 +179,7 @@ export const IotManagePage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [kw, statusFilter, protocolFilter, alarmOnly]);
+  }, [kw, statusFilter, protocolFilter, alarmOnly, currentUser?.is_super_admin, session?.is_super_admin]);
 
   useEffect(() => {
     void loadAll();

@@ -26,6 +26,8 @@ export interface ApiRequestOptions {
   internalContextOverride?: string;
   /** Optional AbortSignal to cancel stale in-flight requests */
   signal?: AbortSignal;
+  /** Skip automatic X-Tenant-Id injection (platform-wide IoT views). */
+  omitTenantHeader?: boolean;
   /** Deduplicate identical concurrent GET requests (default: true for GET) */
   dedupe?: boolean;
   /** Optional explicit Idempotency-Key for mutating requests (auto-generated UUIDv4 if omitted) */
@@ -319,7 +321,7 @@ class CentralizedApiClient {
     headers.set('traceparent', traceparent);
     headers.set('X-Trace-Id', generatedTraceId);
     headers.set('X-Span-Id', spanId);
-    if (this.ctx.tenantId && !headers.has('X-Tenant-Id')) {
+    if (!options.omitTenantHeader && this.ctx.tenantId && !headers.has('X-Tenant-Id')) {
       headers.set('X-Tenant-Id', this.ctx.tenantId);
     }
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && !headers.has('Idempotency-Key')) {

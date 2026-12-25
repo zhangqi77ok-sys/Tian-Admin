@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import os
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from typing import Any, Protocol, runtime_checkable
@@ -84,21 +85,35 @@ class NatsJetStreamBroker:
 
         self._nc = await nats.connect(servers=self._servers)
         self._js = self._nc.jetstream()
+        await self._ensure_stream()
         for subject, group, handler in self._pending:
             await self._bind(subject, group, handler)
         self._pending.clear()
+
+    async def _ensure_stream(self) -> None:
+        try:
+            await self._js.add_stream(name="TIAN", subjects=["tian.>"])
+        except Exception:
+            await self._js.stream_info("TIAN")
 
     async def _bind(self, subject: str, group: str, handler: EnvelopeHandler) -> None:
         async def _cb(msg: Any) -> None:
             envelope = DomainEventEnvelope.model_validate_json(msg.data.decode("utf-8"))
             if not self._idempotency.mark_if_new(f"{group}:{envelope.event_id}"):
+                ack = getattr(msg, "ack", None)
+                if ack is not None:
+                    await ack()
                 return
             res = handler(envelope)
             if inspect.isawaitable(res):
                 await res
+            ack = getattr(msg, "ack", None)
+            if ack is not None:
+                await ack()
 
         nats_subject = ">" if subject == "*" else subject
-        await self._nc.subscribe(nats_subject, queue=group, cb=_cb)
+        durable = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in group)[:64] or "default"
+        await self._js.subscribe(nats_subject, cb=_cb, durable=durable, queue=group, manual_ack=True)
 
     def subscribe(self, subject: str, handler: EnvelopeHandler, *, consumer_group: str = "default") -> None:
         self._pending.append((subject, consumer_group, handler))
@@ -113,3 +128,11 @@ class NatsJetStreamBroker:
             await self._nc.drain()
             self._nc = None
             self._js = None
+
+
+def build_event_broker(nats_url: str | None = None) -> EventBroker:
+    """Use NATS JetStream when NATS_URL is configured; otherwise stay in-process."""
+    url = (nats_url if nats_url is not None else os.getenv("NATS_URL", "")).strip()
+    if url:
+        return NatsJetStreamBroker(url)
+    return InMemoryEventBroker()

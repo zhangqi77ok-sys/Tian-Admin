@@ -139,6 +139,9 @@ def test_docker_and_nginx_production_configs_present() -> None:
     assert "immutable" in nginx_conf
     assert "/healthz" in nginx_conf
     assert "/hazard-api/" not in nginx_conf
+    assert "location /form-v2-api/" in nginx_conf
+    assert "location /workflow-v2-api/" in nginx_conf
+    assert "location /s3/" in nginx_conf
 
     compose_yaml = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     for required in (

@@ -441,6 +441,7 @@ source = { editable = "services/form-service" }
 dependencies = [
     { name = "fastapi" },
     { name = "jsonschema" },
+    { name = "nats-py" },
     { name = "pydantic" },
     { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "tian-contracts" },
@@ -452,6 +453,7 @@ dependencies = [
 requires-dist = [
     { name = "fastapi", specifier = ">=0.115.0" },
     { name = "jsonschema", specifier = ">=4.23.0" },
+    { name = "nats-py", specifier = ">=2.7.0" },
     { name = "pydantic", specifier = ">=2.9.0" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.30" },
     { name = "tian-contracts", editable = "libs/tian-contracts" },
@@ -1973,6 +1975,7 @@ version = "0.2.0"
 source = { editable = "services/workflow-service" }
 dependencies = [
     { name = "fastapi" },
+    { name = "nats-py" },
     { name = "pydantic" },
     { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "tian-contracts" },
@@ -1983,6 +1986,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.115.0" },
+    { name = "nats-py", specifier = ">=2.7.0" },
     { name = "pydantic", specifier = ">=2.9.0" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.30" },
     { name = "tian-contracts", editable = "libs/tian-contracts" },

@@ -219,3 +219,76 @@ async def test_form_and_workflow_full_event_driven_lifecycle() -> None:
 
     await form_engine.dispose()
     await wf_engine.dispose()
+
+
+async def test_v2_workflow_accepts_console_assignee_ids_graph_dsl() -> None:
+    """Console React Flow graphs store assigneeIds/approvalMode; v2 engine must spawn those tasks."""
+    wf_engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    async with wf_engine.begin() as conn:
+        await conn.run_sync(WorkflowBase.metadata.create_all)
+
+    wf_app = create_workflow_app(
+        engine=wf_engine, broker=InMemoryEventBroker(), rebac=InMemoryRebacProvider()
+    )
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=wf_app), base_url="http://wf"
+        ) as w_cli:
+            created = await w_cli.post(
+                "/api/v1/workflows/definitions",
+                json={
+                    "tenant_id": "t_console",
+                    "wf_key": "console_leave",
+                    "name": "请假审批",
+                    "graph_dsl": {
+                        "nodes": [
+                            {
+                                "id": "start_1",
+                                "type": "start",
+                                "data": {"label": "发起", "nodeType": "start"},
+                            },
+                            {
+                                "id": "approve_1",
+                                "type": "approval",
+                                "data": {
+                                    "label": "主管审批",
+                                    "nodeType": "approval",
+                                    "approvalMode": "OR_SIGN",
+                                    "assigneeType": "USER",
+                                    "assigneeIds": ["u_lead"],
+                                },
+                            },
+                            {"id": "end_1", "type": "end", "data": {"label": "结束", "nodeType": "end"}},
+                        ],
+                        "edges": [
+                            {"id": "e1", "source": "start_1", "target": "approve_1"},
+                            {"id": "e2", "source": "approve_1", "target": "end_1"},
+                        ],
+                    },
+                },
+            )
+            assert created.status_code == 201, created.text
+            started = await w_cli.post(
+                "/api/v1/workflows/instances",
+                json={
+                    "tenant_id": "t_console",
+                    "wf_key": "console_leave",
+                    "biz_type": "FORM_RECORD",
+                    "biz_id": "rec_console_1",
+                    "title": "请假单",
+                    "initiator_id": "u_emp",
+                    "variables": {},
+                },
+            )
+            assert started.status_code == 201, started.text
+            assert started.json()["tasks"], started.text
+            todos = (
+                await w_cli.get(
+                    "/api/v1/workflows/tasks/todo",
+                    params={"tenant_id": "t_console", "assignee_id": "u_lead"},
+                )
+            ).json()
+            assert len(todos) == 1
+            assert todos[0]["assignee_id"] == "u_lead"
+    finally:
+        await wf_engine.dispose()

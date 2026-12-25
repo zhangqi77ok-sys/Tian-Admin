@@ -15,6 +15,7 @@ from iam_service.api.deps import IAMContainer, get_container, get_session
 from iam_service.exceptions import ConflictError, IAMError, NotFoundError
 from iam_service.models.form import FormDefinition, FormRecord
 from iam_service.models.tenant import Tenant
+from iam_service.models.workflow import WfDefinition
 
 router = APIRouter(prefix="/api/v1/forms", tags=["forms"])
 
@@ -390,6 +391,36 @@ async def create_form_record(
         resource_id=rec.id,
         after_snapshot={"record_no": record_no, "form_key": rec.form_key, "version": rec.form_version},
     )
+    if payload.start_workflow:
+        wf_def = (
+            await session.execute(
+                select(WfDefinition)
+                .where(
+                    WfDefinition.form_key == form_def.form_key,
+                    WfDefinition.is_published.is_(True),
+                    WfDefinition.root_tenant_id == tenant.root_tenant_id,
+                )
+                .order_by(WfDefinition.version.desc())
+            )
+        ).scalars().first()
+        if wf_def is None:
+            raise NotFoundError(f"未找到与表单绑定的已发布流程: {form_def.form_key}")
+        from iam_service.api.workflow_router import WfStartRequest, start_workflow_instance
+
+        await start_workflow_instance(
+            WfStartRequest(
+                tenant_id=tenant.id,
+                wf_key=wf_def.wf_key,
+                biz_type="FORM_RECORD",
+                biz_id=rec.id,
+                title=payload.title,
+                initiator_id=payload.reporter_id,
+                variables=payload.form_data,
+            ),
+            session=session,
+            container=container,
+        )
+        await session.refresh(rec)
     return _rec_to_out(rec)
 
 

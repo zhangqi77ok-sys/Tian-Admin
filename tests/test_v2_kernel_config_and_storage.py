@@ -14,7 +14,7 @@ from tian_auth_sdk.context import TenantContext
 from tian_contracts.config import ConfigScope
 from tian_contracts.storage import IsolationMode, MigrationState, TenantStoragePolicy
 from tian_kernel.config_center import ConfigValidationError, ConfigWatcher, DistributedConfigCenter
-from tian_kernel.messaging import InMemoryEventBroker
+from tian_kernel.messaging import InMemoryEventBroker, NatsJetStreamBroker, build_event_broker
 from tian_kernel.observability import set_runtime_log_level
 from tian_kernel.storage_router import DynamicEngineRegistry, StorageTopologyRouter
 
@@ -182,3 +182,12 @@ async def test_dynamic_storage_router_db_vs_table_and_dual_write_cutover() -> No
         assert rows[0].name == "dual-written-row"
 
     await registry.dispose_all()
+
+
+def test_build_event_broker_selects_nats_when_url_configured(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("NATS_URL", raising=False)
+    assert isinstance(build_event_broker(), InMemoryEventBroker)
+
+    monkeypatch.setenv("NATS_URL", "nats://nats:4222")
+    broker = build_event_broker()
+    assert isinstance(broker, NatsJetStreamBroker)

@@ -17,7 +17,7 @@ from tian_contracts.events import DomainEventEnvelope, EventSubjects
 from tian_contracts.forms import FormRecordSubmittedPayload
 from tian_contracts.workflows import RebacRelationTuple, WorkflowFinishedPayload
 from tian_kernel.authz import InMemoryRebacProvider, RebacProvider
-from tian_kernel.messaging import EventBroker, InMemoryEventBroker
+from tian_kernel.messaging import EventBroker, NatsJetStreamBroker, build_event_broker
 from tian_kernel.observability import FastORJSONResponse, attach_kernel_probes, configure_structured_logging
 
 from workflow_service.models import WfActionLog, WfDefinition, WfInstance, WfTodoTask, WorkflowBase
@@ -77,7 +77,7 @@ def create_workflow_app(
     )
     db_engine = engine or create_async_engine(url, pool_pre_ping=True)
     session_factory = async_sessionmaker(db_engine, expire_on_commit=False)
-    event_broker: EventBroker = broker or InMemoryEventBroker()
+    event_broker: EventBroker = broker or build_event_broker()
     rebac_provider: RebacProvider = rebac or InMemoryRebacProvider()
 
     async def _spawn_node_tasks(
@@ -86,8 +86,8 @@ def create_workflow_app(
         node: dict[str, Any],
     ) -> list[WfTodoTask]:
         data = node.get("data") or {}
-        assignees = list(data.get("assignees") or [])
-        approval_mode = str(data.get("approval_mode") or "OR_SIGN").upper()
+        assignees = list(data.get("assignees") or data.get("assigneeIds") or [])
+        approval_mode = str(data.get("approval_mode") or data.get("approvalMode") or "OR_SIGN").upper()
         sla_minutes = data.get("sla_minutes")
         escalation_uid = data.get("escalation_assignee_id")
         sla_due = datetime.now(UTC) + timedelta(minutes=int(sla_minutes)) if sla_minutes else None
@@ -247,9 +247,13 @@ def create_workflow_app(
         if auto_create_schema:
             async with db_engine.begin() as conn:
                 await conn.run_sync(WorkflowBase.metadata.create_all)
+        if isinstance(event_broker, NatsJetStreamBroker):
+            await event_broker.connect()
         try:
             yield
         finally:
+            if isinstance(event_broker, NatsJetStreamBroker):
+                await event_broker.close()
             if owns_engine:
                 await db_engine.dispose()
 

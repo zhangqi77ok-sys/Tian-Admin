@@ -97,3 +97,42 @@ async def test_form_and_workflow_end_to_end() -> None:
             assert (await client.get(f"/api/v1/forms/records/{rec_id}")).json()["biz_status"] == "APPROVED"
     finally:
         await app.state.db.dispose()
+
+
+async def test_form_submit_with_start_workflow_auto_opens_approval() -> None:
+    """Submitting a bound form with start_workflow=True must create the approval instance immediately."""
+    app = create_app(database_url="sqlite+aiosqlite:///:memory:", auto_create_schema=True)
+    await app.state.db.init_schema()
+    meta = await seed_demo_data(app)
+    ga_id = meta["tenants"]["group_a"]["id"]
+    officer_id = meta["users"]["officer_p1"]["id"]
+
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://iam.test",
+        ) as client:
+            rec = await client.post(
+                "/api/v1/forms/records",
+                json={
+                    "tenant_id": ga_id,
+                    "form_key": "expense_claim",
+                    "title": "自动发起审批",
+                    "reporter_id": officer_id,
+                    "form_data": {"applicant": "李华", "amount": 800, "reason": "市内交通"},
+                    "start_workflow": True,
+                },
+            )
+            assert rec.status_code == 201, rec.text
+            body = rec.json()
+            assert body["biz_status"] == "IN_APPROVAL"
+            assert body["workflow_inst_id"]
+
+            todos = (
+                await client.get("/api/v1/workflows/tasks/todo", params={"assignee_id": officer_id})
+            ).json()
+            assert any(
+                t["instance_id"] == body["workflow_inst_id"] and t["status"] == "PENDING" for t in todos
+            )
+    finally:
+        await app.state.db.dispose()

@@ -18,7 +18,7 @@ from tian_auth_sdk.context import TenantContext
 from tian_contracts.events import DomainEventEnvelope, EventSubjects
 from tian_contracts.forms import FormIndexMapping, FormRecordSubmittedPayload
 from tian_contracts.workflows import WorkflowFinishedPayload
-from tian_kernel.messaging import EventBroker, InMemoryEventBroker
+from tian_kernel.messaging import EventBroker, NatsJetStreamBroker, build_event_broker
 from tian_kernel.observability import FastORJSONResponse, attach_kernel_probes, configure_structured_logging
 from tian_kernel.storage_router import DynamicEngineRegistry, StorageTopologyRouter
 
@@ -129,7 +129,7 @@ def create_form_app(
         reg = DynamicEngineRegistry(default_engine=default_engine)
         storage_router = StorageTopologyRouter(reg)
 
-    event_broker: EventBroker = broker or InMemoryEventBroker()
+    event_broker: EventBroker = broker or build_event_broker()
 
     async def _on_workflow_finished(envelope: DomainEventEnvelope) -> None:
         payload = WorkflowFinishedPayload.model_validate(envelope.payload)
@@ -155,9 +155,13 @@ def create_form_app(
         if auto_create_schema:
             async with default_engine.begin() as conn:
                 await conn.run_sync(FormBase.metadata.create_all)
+        if isinstance(event_broker, NatsJetStreamBroker):
+            await event_broker.connect()
         try:
             yield
         finally:
+            if isinstance(event_broker, NatsJetStreamBroker):
+                await event_broker.close()
             if owns_engine:
                 await default_engine.dispose()
 
