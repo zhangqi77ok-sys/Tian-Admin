@@ -585,6 +585,17 @@ class GovernanceService:
     ) -> OffboardResponse:
         """One-click offboarding: disable user, revoke sessions/delegations, bump version, emit event."""
         user = await self.org.get_user(session, user_id)
+        # 超级管理员保护红线：禁止任何人对平台超管账号执行离职/禁用，禁止跨集团离职他人
+        if user.username == "admin":
+            raise ForbiddenError("禁止对平台超级管理员执行离职操作")
+        from tian_auth_sdk.context import get_tenant_context
+
+        actor_ctx = get_tenant_context()
+        if actor_ctx is not None:
+            if actor_ctx.user_id == user.id:
+                raise ForbiddenError("禁止对自己执行一键离职操作")
+            if actor_ctx.effective_tenant_path.strip("/") != "platform" and user.root_tenant_id != actor_ctx.root_tenant_id:
+                raise CrossTenantAccessError("无权对其他集团用户执行离职操作")
         before_status = user.status
         now = utc_now()
 

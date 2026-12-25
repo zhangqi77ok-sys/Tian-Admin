@@ -12,6 +12,8 @@ from iam_service.api.deps import (
     get_container,
     get_optional_actor_ctx,
     get_session,
+    is_platform_superadmin,
+    resolve_scoped_root_tenant_id,
 )
 from iam_service.exceptions import CrossTenantAccessError, ValidationError
 from iam_service.schemas.rbac import RoleOut
@@ -51,11 +53,13 @@ def _enrich_tenant(
 @router.get("", response_model=list[TenantOut])
 async def list_tenants(
     root_tenant_id: str | None = Query(default=None),
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> list[TenantOut]:
+    scoped_root = resolve_scoped_root_tenant_id(ctx, root_tenant_id)
     tenants = await container.tenant_service.list_tenants(
-        session, root_tenant_id=root_tenant_id
+        session, root_tenant_id=scoped_root
     )
     dict_map = await container.dict_service.get_dict_map(session)
     menu_counts = await container.tenant_service.get_menu_counts_for_tenants(
@@ -70,10 +74,17 @@ async def list_tenants(
 @router.post("", response_model=TenantOut, status_code=201)
 async def create_tenant(
     payload: TenantCreate,
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
     actor_id: str = Depends(get_actor_id),
 ) -> TenantOut:
+    if ctx is not None and not is_platform_superadmin(ctx):
+        if payload.parent_id is None:
+            raise CrossTenantAccessError("仅平台超级管理员可创建顶级集团租户")
+        parent = await container.tenant_service.get_tenant(session, payload.parent_id)
+        if parent.root_tenant_id != ctx.root_tenant_id:
+            raise CrossTenantAccessError("禁止在其他集团下创建子租户")
     tenant = await container.tenant_service.create_tenant(session, payload, actor_id=actor_id)
     dict_map = await container.dict_service.get_dict_map(session)
     return _enrich_tenant(container, dict_map, tenant, menu_count=0)
@@ -82,10 +93,13 @@ async def create_tenant(
 @router.get("/{tenant_id}", response_model=TenantOut)
 async def get_tenant(
     tenant_id: str,
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> TenantOut:
     tenant = await container.tenant_service.get_tenant(session, tenant_id)
+    if ctx is not None and not is_platform_superadmin(ctx) and tenant.root_tenant_id != ctx.root_tenant_id:
+        raise CrossTenantAccessError("无权查看其他集团租户信息")
     dict_map = await container.dict_service.get_dict_map(session)
     menu_counts = await container.tenant_service.get_menu_counts_for_tenants(
         session, [tenant.id]

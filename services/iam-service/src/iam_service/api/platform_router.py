@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
+from iam_service.api.deps import require_platform_superadmin
 from tian_contracts.config import ConfigScope
 from tian_contracts.plugins import PluginManifest, PluginStatus
 from tian_contracts.storage import TenantStoragePolicy
@@ -15,7 +16,12 @@ from tian_kernel.openapi_auth import OpenApiAuthError, OpenAppRegistry
 from tian_kernel.plugins import ModulePluginRegistry
 from tian_kernel.storage_router import StorageTopologyRouter
 
-router = APIRouter(prefix="/api/v1/platform", tags=["platform-v2"])
+# 平台级配置、分片路由与插件管理仅限平台超级管理员访问（垂直越权防线）
+router = APIRouter(
+    prefix="/api/v1/platform",
+    tags=["platform-v2"],
+    dependencies=[Depends(require_platform_superadmin)],
+)
 
 
 class ConfigPutRequest(BaseModel):

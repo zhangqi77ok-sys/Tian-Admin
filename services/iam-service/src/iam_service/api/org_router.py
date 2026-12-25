@@ -5,7 +5,17 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from iam_service.api.deps import IAMContainer, get_actor_id, get_container, get_session
+from iam_service.api.deps import (
+    IAMContainer,
+    get_actor_id,
+    get_container,
+    get_optional_actor_ctx,
+    get_session,
+    is_platform_superadmin,
+    resolve_scoped_root_tenant_id,
+)
+from iam_service.exceptions import CrossTenantAccessError, ForbiddenError
+from tian_auth_sdk.context import TenantContext
 from iam_service.schemas.org import (
     DepartmentCreate,
     DepartmentOut,
@@ -163,11 +173,13 @@ def _enrich_user(
 async def list_users(
     tenant_id: str | None = Query(default=None),
     root_tenant_id: str | None = Query(default=None),
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> list[UserOut]:
+    scoped_root = resolve_scoped_root_tenant_id(ctx, root_tenant_id)
     users = await container.org_service.list_users(
-        session, tenant_id=tenant_id, root_tenant_id=root_tenant_id
+        session, tenant_id=tenant_id, root_tenant_id=scoped_root
     )
     uids = [u.id for u in users]
     dict_map = await container.dict_service.get_dict_map(session)
@@ -193,10 +205,13 @@ async def create_user(
 @router.get("/users/{user_id}", response_model=UserOut)
 async def get_user(
     user_id: str,
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> UserOut:
     user = await container.org_service.get_user(session, user_id)
+    if ctx is not None and not is_platform_superadmin(ctx) and user.root_tenant_id != ctx.root_tenant_id:
+        raise CrossTenantAccessError("无权查看其他集团用户信息")
     dict_map = await container.dict_service.get_dict_map(session)
     pos_map = await container.position_service.get_positions_for_users(session, [user.id])
     role_map = await container.org_service.get_roles_for_users(session, [user.id])
@@ -207,10 +222,17 @@ async def get_user(
 async def update_user(
     user_id: str,
     payload: UserUpdate,
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
     actor_id: str = Depends(get_actor_id),
 ) -> UserOut:
+    if ctx is not None and not is_platform_superadmin(ctx):
+        target = await container.org_service.get_user(session, user_id)
+        if target.username == "admin":
+            raise ForbiddenError("禁止修改平台超级管理员账号")
+        if target.root_tenant_id != ctx.root_tenant_id:
+            raise CrossTenantAccessError("无权修改其他集团用户")
     user = await container.org_service.update_user(
         session, user_id, payload, actor_id=actor_id
     )

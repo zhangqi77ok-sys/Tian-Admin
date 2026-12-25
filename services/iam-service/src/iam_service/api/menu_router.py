@@ -11,6 +11,7 @@ from iam_service.api.deps import (
     get_container,
     get_session,
     require_actor_ctx,
+    require_platform_superadmin,
 )
 from iam_service.schemas.system import MenuCreate, MenuOut, MenuUpdate
 
@@ -45,6 +46,7 @@ async def get_my_menu_tree(
 @router.post("", response_model=MenuOut, status_code=201)
 async def create_menu(
     payload: MenuCreate,
+    _ctx: TenantContext = Depends(require_platform_superadmin),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> MenuOut:
@@ -56,6 +58,7 @@ async def create_menu(
 async def update_menu(
     menu_id: str,
     payload: MenuUpdate,
+    _ctx: TenantContext = Depends(require_platform_superadmin),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> MenuOut:
@@ -66,6 +69,7 @@ async def update_menu(
 @router.delete("/{menu_id}")
 async def delete_menu(
     menu_id: str,
+    _ctx: TenantContext = Depends(require_platform_superadmin),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> dict[str, str]:

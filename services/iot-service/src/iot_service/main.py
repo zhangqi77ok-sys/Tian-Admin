@@ -1346,6 +1346,27 @@ async def get_summary(session: AsyncSession = Depends(get_session)) -> dict[str,
 
 
 # ---------- Protocol Plugins ----------
+def _is_iot_platform_admin(request: Request) -> bool:
+    ctx = getattr(request.state, "tenant_context", None)
+    if ctx is None:
+        return True  # 未开启 SERVICE_AUTH_REQUIRED 的单测模式放行
+    return str(getattr(ctx, "effective_tenant_path", "")).strip("/") == "platform"
+
+
+def _require_iot_platform_admin(request: Request) -> None:
+    """垂直越权防线：协议插件包管理属于平台级运维操作，仅平台超管可访问。"""
+    if not _is_iot_platform_admin(request):
+        raise HTTPException(status_code=403, detail="仅平台超级管理员可管理 IoT 协议插件")
+
+
+def _resolve_iot_tenant_scope(request: Request, explicit_tenant_id: str | None) -> str | None:
+    """水平越权防线：非平台超管禁止伪造 X-Tenant-Id 或 tenant_id 查他司设备/遥测。"""
+    ctx = getattr(request.state, "tenant_context", None)
+    if ctx is None or str(getattr(ctx, "effective_tenant_path", "")).strip("/") == "platform":
+        return explicit_tenant_id or request.headers.get("X-Tenant-Id") or None
+    return ctx.effective_tenant_id
+
+
 @app.get("/api/v1/iot/plugins/sample-package")
 async def download_sample_plugin() -> Response:
     data = build_sample_plugin_zip()
@@ -1358,12 +1379,14 @@ async def download_sample_plugin() -> Response:
 
 @app.get("/api/v1/iot/plugins", response_model=PageOut[PluginOut])
 async def list_plugins(
+    request: Request,
     page: int | None = Query(default=None, ge=1),
     page_size: int | None = Query(default=None, ge=1, le=100),
     limit: int | None = Query(default=None, ge=1, le=100),
     offset: int | None = Query(default=None, ge=0),
     session: AsyncSession = Depends(get_session),
 ) -> PageOut[PluginOut]:
+    _require_iot_platform_admin(request)
     current, size, start = _resolve_page(page, page_size, limit, offset)
     total = int((await session.execute(select(func.count(IoTPlugin.id)))).scalar_one())
     rows = list(
@@ -1386,6 +1409,7 @@ async def upload_plugin(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> PluginOut:
+    _require_iot_platform_admin(request)
     ct = request.headers.get("content-type", "")
     if "multipart/form-data" not in ct.lower():
         raise HTTPException(status_code=400, detail="请使用 multipart/form-data 上传 .zip 插件包")
@@ -1713,7 +1737,7 @@ async def list_devices(
     offset: int | None = Query(default=None, ge=0),
     session: AsyncSession = Depends(get_session),
 ) -> PageOut[DeviceListItem]:
-    effective_tid = tenant_id or request.headers.get("X-Tenant-Id") or None
+    effective_tid = _resolve_iot_tenant_scope(request, tenant_id)
     current, size, start = _resolve_page(page, page_size, limit, offset)
     filters = {
         "tenant_id": effective_tid,
@@ -2027,7 +2051,7 @@ async def list_telemetry(
     session: AsyncSession = Depends(get_session),
 ) -> PageOut[TelemetryOut]:
     global _TELEMETRY_TOTAL_CACHE
-    effective_tid = tenant_id or request.headers.get("X-Tenant-Id") or None
+    effective_tid = _resolve_iot_tenant_scope(request, tenant_id)
     current, size, start = _resolve_page(page, page_size, limit, offset)
     kw = keyword.strip() if keyword and keyword.strip() else None
     mk = metric_key.strip() if metric_key and metric_key.strip() else None

@@ -14,8 +14,11 @@ from iam_service.api.deps import (
     IAMContainer,
     get_actor_id,
     get_container,
+    get_optional_actor_ctx,
     get_session,
     require_actor_ctx,
+    require_platform_superadmin,
+    resolve_scoped_root_tenant_id,
 )
 from iam_service.schemas.rbac import (
     PermissionCreate,
@@ -44,6 +47,7 @@ class MeSnapshotResponse(BaseModel):
 @router.post("/permissions", response_model=PermissionOut, status_code=201)
 async def create_permission(
     payload: PermissionCreate,
+    _ctx: TenantContext = Depends(require_platform_superadmin),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> PermissionOut:
@@ -108,11 +112,13 @@ def _enrich_role_scopes(
 async def list_roles(
     tenant_id: str | None = Query(default=None),
     root_tenant_id: str | None = Query(default=None),
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> list[RoleOut]:
+    scoped_root = resolve_scoped_root_tenant_id(ctx, root_tenant_id)
     rows = await container.rbac_compiler.list_roles(
-        session, tenant_id=tenant_id, root_tenant_id=root_tenant_id
+        session, tenant_id=tenant_id, root_tenant_id=scoped_root
     )
     dict_map = await container.dict_service.get_dict_map(session)
     menu_map = await container.rbac_compiler.get_menu_ids_for_roles(

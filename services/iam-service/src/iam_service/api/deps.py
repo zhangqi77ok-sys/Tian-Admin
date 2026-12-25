@@ -104,6 +104,26 @@ def get_container(request: Request) -> IAMContainer:
     return request.app.state.container
 
 
+def is_platform_superadmin(ctx: TenantContext | None) -> bool:
+    """判断当前上下文是否为平台级超级管理员（基于签发 JWT 中不可篡改的 effective_tenant_path）。"""
+    return ctx is not None and ctx.effective_tenant_path.strip("/") == "platform"
+
+
+def resolve_scoped_root_tenant_id(
+    ctx: TenantContext | None,
+    requested_root_tenant_id: str | None = None,
+) -> str | None:
+    """水平越权防线：非平台超管强制锁定在本集团 root_tenant_id 内，严禁跨集团探测。"""
+    if ctx is None or is_platform_superadmin(ctx):
+        return requested_root_tenant_id
+    if requested_root_tenant_id and requested_root_tenant_id != ctx.root_tenant_id:
+        raise HTTPException(
+            status_code=403,
+            detail="禁止跨集团访问其他租户数据",
+        )
+    return ctx.root_tenant_id
+
+
 async def get_session(
     request: Request,
     container: IAMContainer = Depends(get_container),
@@ -112,6 +132,7 @@ async def get_session(
         try:
             ctx = get_tenant_context()
             if ctx is not None and session.bind is not None and session.bind.dialect.name == "postgresql":
+                allow_sub = ctx.allow_subtree_read or is_platform_superadmin(ctx)
                 await session.execute(
                     text(
                         "SELECT "
@@ -124,7 +145,7 @@ async def get_session(
                     {
                         "tid": ctx.effective_tenant_id,
                         "rtid": ctx.root_tenant_id,
-                        "subtree": "true" if ctx.allow_subtree_read else "false",
+                        "subtree": "true" if allow_sub else "false",
                         "uid": ctx.user_id,
                     },
                 )
@@ -175,6 +196,18 @@ def require_actor_ctx(
         raise HTTPException(
             status_code=401,
             detail="Authentication required (Bearer token or X-Internal-Context header).",
+        )
+    return ctx
+
+
+def require_platform_superadmin(
+    ctx: TenantContext = Depends(require_actor_ctx),
+) -> TenantContext:
+    """垂直越权防线：平台级管理接口（存储配置、分片路由、菜单写入等）仅限平台超管。"""
+    if not is_platform_superadmin(ctx):
+        raise HTTPException(
+            status_code=403,
+            detail="仅平台超级管理员可执行此操作",
         )
     return ctx
 

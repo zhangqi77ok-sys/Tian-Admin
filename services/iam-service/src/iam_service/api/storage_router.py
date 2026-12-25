@@ -19,7 +19,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from tian_auth_sdk.context import TenantContext
 from tian_auth_sdk.token import decrypt_field, encrypt_field
 
-from iam_service.api.deps import IAMContainer, get_container, get_session, require_actor_ctx
+from iam_service.api.deps import (
+    IAMContainer,
+    get_container,
+    get_session,
+    is_platform_superadmin,
+    require_actor_ctx,
+    require_platform_superadmin,
+)
 from iam_service.exceptions import ConflictError, IAMError, NotFoundError
 from iam_service.models.storage import StorageConfig, StoredFile
 from iam_service.services.storage_service import (
@@ -159,7 +166,7 @@ def _safe_filename(name: str) -> str:
 
 @router.get("/storage-configs", response_model=list[StorageConfigOut])
 async def list_storage_configs(
-    _ctx: TenantContext = Depends(require_actor_ctx),
+    _ctx: TenantContext = Depends(require_platform_superadmin),
     session: AsyncSession = Depends(get_session),
 ) -> list[StorageConfigOut]:
     cfgs = list(
@@ -187,7 +194,7 @@ async def list_storage_configs(
 @router.post("/storage-configs", response_model=StorageConfigOut, status_code=status.HTTP_201_CREATED)
 async def create_storage_config(
     payload: StorageConfigCreate,
-    _ctx: TenantContext = Depends(require_actor_ctx),
+    _ctx: TenantContext = Depends(require_platform_superadmin),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> StorageConfigOut:
@@ -232,7 +239,7 @@ async def create_storage_config(
 async def update_storage_config(
     config_id: str,
     payload: StorageConfigUpdate,
-    _ctx: TenantContext = Depends(require_actor_ctx),
+    _ctx: TenantContext = Depends(require_platform_superadmin),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> StorageConfigOut:
@@ -280,7 +287,7 @@ async def update_storage_config(
 @router.post("/storage-configs/{config_id}/set-default", response_model=StorageConfigOut)
 async def set_default_storage_config(
     config_id: str,
-    _ctx: TenantContext = Depends(require_actor_ctx),
+    _ctx: TenantContext = Depends(require_platform_superadmin),
     session: AsyncSession = Depends(get_session),
 ) -> StorageConfigOut:
     cfg = await session.get(StorageConfig, config_id)
@@ -302,7 +309,7 @@ async def set_default_storage_config(
 @router.delete("/storage-configs/{config_id}")
 async def delete_storage_config(
     config_id: str,
-    _ctx: TenantContext = Depends(require_actor_ctx),
+    _ctx: TenantContext = Depends(require_platform_superadmin),
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
     cfg = await session.get(StorageConfig, config_id)
@@ -439,7 +446,7 @@ async def list_files(
     session: AsyncSession = Depends(get_session),
 ) -> list[StoredFileOut]:
     stmt = select(StoredFile).order_by(StoredFile.created_at.desc()).limit(limit)
-    if not ctx.allow_subtree_read:
+    if not is_platform_superadmin(ctx):
         stmt = stmt.where(StoredFile.root_tenant_id == ctx.root_tenant_id)
     if biz_type:
         stmt = stmt.where(StoredFile.biz_type == biz_type.upper())
@@ -500,7 +507,7 @@ async def delete_file(
     rec = await session.get(StoredFile, file_id)
     if rec is None:
         raise NotFoundError("文件不存在")
-    if not ctx.allow_subtree_read and rec.root_tenant_id and rec.root_tenant_id != ctx.root_tenant_id:
+    if not is_platform_superadmin(ctx) and rec.root_tenant_id and rec.root_tenant_id != ctx.root_tenant_id:
         raise IAMError("无权删除其他租户的文件", code="CROSS_TENANT_FORBIDDEN", status_code=403)
     cfg = await session.get(StorageConfig, rec.storage_config_id)
     if cfg is not None:
