@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Layers, Plus, Sparkles, Trash2, Zap } from 'lucide-react';
+import { Layers, Pencil, Plus, Sparkles, Trash2, Zap } from 'lucide-react';
 import { ModalDialog } from '../ModalDialog';
 import { Button } from '../ui/Button';
 import { StatusTag } from '../ui/StatusTag';
@@ -35,6 +35,7 @@ export const AiProviderPanel: React.FC = () => {
   const [providers, setProviders] = useState<ProviderItem[]>([]);
   const [registry, setRegistry] = useState<Record<string, string[]>>({});
   const [modalOpen, setModalOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
   const [name, setName] = useState('DeepSeek 官方');
@@ -57,28 +58,60 @@ export const AiProviderPanel: React.FC = () => {
     void loadAll();
   }, [loadAll]);
 
-  const handleCreate = async () => {
+  const openCreateModal = () => {
+    setEditingId(null);
+    setName('DeepSeek 官方');
+    setBaseUrl('https://api.deepseek.com/v1');
+    setModelName('deepseek-chat');
+    setApiKey('');
+    setContextWindow('64000');
+    setIsDefault(true);
+    setModalOpen(true);
+  };
+
+  const openEditModal = (p: ProviderItem) => {
+    setEditingId(p.id);
+    setName(p.name);
+    setBaseUrl(p.base_url);
+    setModelName(p.model_name);
+    setApiKey('');
+    setContextWindow(String(p.context_window));
+    setIsDefault(p.is_default);
+    setModalOpen(true);
+  };
+
+  const handleSave = async () => {
     if (!name.trim() || !baseUrl.trim() || !modelName.trim()) {
       toast.error('请填写渠道名称、接口地址与模型名');
       return;
     }
     setBusy('save');
     try {
-      await apiClient.request('/ai-api/api/v1/ai/providers', {
-        method: 'POST',
-        body: {
-          name: name.trim(),
-          provider_type: 'openai_compat',
-          base_url: baseUrl.trim(),
-          model_name: modelName.trim(),
-          api_key: apiKey.trim(),
-          context_window: Number(contextWindow) || 32768,
-          is_default: isDefault,
-        },
-      });
+      const payload = {
+        name: name.trim(),
+        provider_type: 'openai_compat',
+        base_url: baseUrl.trim(),
+        model_name: modelName.trim(),
+        api_key: apiKey.trim(),
+        context_window: Number(contextWindow) || 32768,
+        is_default: isDefault,
+      };
+      if (editingId) {
+        await apiClient.request(`/ai-api/api/v1/ai/providers/${editingId}`, {
+          method: 'PUT',
+          body: payload,
+        });
+        toast.success('模型渠道已更新');
+      } else {
+        await apiClient.request('/ai-api/api/v1/ai/providers', {
+          method: 'POST',
+          body: payload,
+        });
+        toast.success('模型渠道已加密保存');
+      }
       setApiKey('');
+      setEditingId(null);
       setModalOpen(false);
-      toast.success('模型渠道已加密保存');
       await loadAll();
     } finally {
       setBusy(null);
@@ -121,7 +154,7 @@ export const AiProviderPanel: React.FC = () => {
             <div className="text-[13px] font-semibold text-slate-900">模型渠道配置（OpenAI 兼容线协议）</div>
             <div className="text-[11px] text-slate-400">API Key 采用 AES-256-GCM 加密落盘，页面与日志仅展示脱敏掩码</div>
           </div>
-          <Button variant="primary" size="sm" icon={<Plus className="h-3.5 w-3.5" />} onClick={() => setModalOpen(true)}>
+          <Button variant="primary" size="sm" icon={<Plus className="h-3.5 w-3.5" />} onClick={openCreateModal}>
             添加渠道
           </Button>
         </div>
@@ -177,6 +210,13 @@ export const AiProviderPanel: React.FC = () => {
                         </Button>
                         <Button
                           size="sm"
+                          icon={<Pencil className="h-3 w-3" />}
+                          onClick={() => openEditModal(p)}
+                        >
+                          编辑
+                        </Button>
+                        <Button
+                          size="sm"
                           variant="danger"
                           icon={<Trash2 className="h-3 w-3" />}
                           loading={busy === `del-${p.id}`}
@@ -220,7 +260,7 @@ export const AiProviderPanel: React.FC = () => {
         </div>
       </div>
 
-      <ModalDialog open={modalOpen} onClose={() => setModalOpen(false)} title="添加大模型渠道">
+      <ModalDialog open={modalOpen} onClose={() => setModalOpen(false)} title={editingId ? '编辑大模型渠道' : '添加大模型渠道'}>
         <div className="space-y-3 text-xs">
           <div>
             <div className="mb-1.5 flex items-center gap-1 font-medium text-slate-700">
@@ -265,11 +305,13 @@ export const AiProviderPanel: React.FC = () => {
             </label>
           </div>
           <label className="block">
-            <span className="mb-1 block font-medium text-slate-700">API Key（本地 Ollama 可留空）</span>
+            <span className="mb-1 block font-medium text-slate-700">
+              {editingId ? 'API Key（留空则保留原密钥）' : 'API Key（本地 Ollama 可留空）'}
+            </span>
             <input
               type="password"
               className="ant-input w-full font-mono"
-              placeholder="sk-..."
+              placeholder={editingId ? '留空不修改' : 'sk-...'}
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
             />
@@ -281,8 +323,8 @@ export const AiProviderPanel: React.FC = () => {
 
           <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
             <Button onClick={() => setModalOpen(false)}>取消</Button>
-            <Button variant="primary" loading={busy === 'save'} onClick={() => void handleCreate()}>
-              加密保存
+            <Button variant="primary" loading={busy === 'save'} onClick={() => void handleSave()}>
+              {editingId ? '保存修改' : '加密保存'}
             </Button>
           </div>
         </div>

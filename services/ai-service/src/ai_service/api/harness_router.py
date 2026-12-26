@@ -446,6 +446,38 @@ def build_harness_router(
         providers[rec.id] = rec
         return rec.to_public()
 
+    @router.put("/providers/{provider_id}")
+    async def update_provider(
+        provider_id: str,
+        body: ProviderCreateRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        _, _, root_tid, _, _ = _extract_identity(request)
+        rec = providers.get(provider_id)
+        if rec is None or (rec.root_tenant_id is not None and rec.root_tenant_id != root_tid):
+            raise HTTPException(status_code=404, detail="模型渠道不存在")
+        try:
+            validate_outbound_url(body.base_url)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if body.is_default:
+            for existing in _visible_providers(root_tid):
+                existing.is_default = existing.id == provider_id
+        else:
+            rec.is_default = False
+
+        rec.name = body.name.strip()
+        rec.provider_type = body.provider_type.strip() or rec.provider_type
+        rec.base_url = body.base_url.strip().rstrip("/")
+        rec.model_name = body.model_name.strip()
+        rec.context_window = body.context_window
+        rec.timeout_sec = body.timeout_sec
+        # 编辑时若 API Key 留空，保留原有加密密钥，避免误清空
+        if body.api_key.strip():
+            rec.api_key_enc = encrypt_field(body.api_key.strip(), _enc_key())
+        return rec.to_public()
+
     @router.delete("/providers/{provider_id}")
     async def delete_provider(provider_id: str, request: Request) -> dict[str, Any]:
         _, _, root_tid, _, _ = _extract_identity(request)
