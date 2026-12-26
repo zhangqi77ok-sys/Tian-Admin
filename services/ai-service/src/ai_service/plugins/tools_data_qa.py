@@ -49,3 +49,56 @@ class DataQaTool:
             "summary": result.summary,
             "truncated": result.truncated,
         }
+
+
+class DataQueryDslTool:
+    """面向大模型的 NL2DSL 受控问数工具（禁止直出原始 SQL，仅接收白名单 JSON DSL）。"""
+
+    name = "data.query_dsl"
+    description = (
+        "通过结构化 JSON DSL 执行安全只读数据分析（强制 Ontology 白名单、参数化绑定与租户隔离）。"
+        "可选实体: iot_alarm / iot_device / form_record / iam_user。"
+    )
+    required_permission = "data_qa:query"
+    risk_level = "LOW"
+    requires_hitl = False
+    timeout_seconds = 10.0
+    input_schema: dict[str, Any] = {
+        "type": "object",
+        "required": ["entity", "metrics"],
+        "properties": {
+            "entity": {"type": "string", "description": "Ontology 实体名，如 iot_alarm / iot_device / form_record / iam_user"},
+            "metrics": {"type": "array", "items": {"type": "string"}, "description": "指标列表"},
+            "dimensions": {"type": "array", "items": {"type": "string"}, "description": "分组维度列表"},
+            "filters": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "field": {"type": "string"},
+                        "op": {"type": "string", "enum": ["eq", "neq", "gt", "gte", "lt", "lte", "in", "contains"]},
+                        "value": {},
+                    },
+                },
+            },
+            "time_range": {"type": "string", "enum": ["today", "last_24h", "last_7d", "last_30d", "last_90d", "all"]},
+            "order_by": {"type": "array", "items": {"type": "object"}},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+        },
+    }
+
+    def __init__(self, engine: Any) -> None:
+        self._engine = engine
+
+    async def execute(self, args: dict[str, Any], ctx: ToolExecContext) -> dict[str, Any]:
+        compiled, result = await self._engine.execute_dsl(raw_dsl=args, ctx=ctx)
+        return {
+            "entity": compiled.entity,
+            "compiled_sql": compiled.sql,
+            "params": compiled.params,
+            "tenant_injected": compiled.tenant_injected,
+            "columns": result.columns,
+            "rows": result.rows,
+            "row_count": result.row_count,
+            "summary": result.summary,
+        }

@@ -604,3 +604,86 @@ async def test_pipeline_fault_isolation_for_hooks_and_context() -> None:
     assert len(state.extras.get("context_errors", [])) == 1
 
 
+@pytest.mark.asyncio
+async def test_nl2dsl_validation_parameterized_sql_and_tenant_isolation() -> None:
+    """验证 NL2DSL 白名单防注入、租户强注入、权限校验、limit 裁剪与参数化绑定。"""
+    from ai_service.adapters.data_qa_engine import Nl2DslQueryEngine
+    from ai_service.core.nl2dsl import DslValidationError
+
+    engine = Nl2DslQueryEngine()
+
+    # 1. 合法查询 + SQL 注入载荷放进 filter value → 必须走参数绑定，绝不进 SQL 文本
+    compiled, res = await engine.execute_dsl(
+        raw_dsl={
+            "entity": "iot_alarm",
+            "metrics": ["alarm_count", "unhandled_count"],
+            "dimensions": ["severity"],
+            "filters": [{"field": "device_name", "op": "eq", "value": "x' OR '1'='1'; DROP TABLE users;--"}],
+            "time_range": "last_7d",
+            "limit": 999999,
+        },
+        ctx=_make_ctx(root_tenant_id="group-a", permissions=frozenset({"iot:alarm:read"})),
+    )
+    assert "root_tenant_id = :root_tenant_id" in compiled.sql
+    assert compiled.params["root_tenant_id"] == "group-a"
+    assert compiled.params["row_limit"] == 200  # 强制裁剪
+    assert "DROP TABLE" not in compiled.sql  # 注入载荷只存在于绑定参数中
+    assert compiled.params["p_0"] == "x' OR '1'='1'; DROP TABLE users;--"
+    assert res.row_count == 0
+    assert compiled.tenant_injected is True
+
+    # 2. 拒绝未知实体 / 未知指标 / 非法操作符 / 无权限
+    with pytest.raises(DslValidationError):
+        await engine.execute_dsl(raw_dsl={"entity": "pg_shadow", "metrics": ["alarm_count"]}, ctx=_make_ctx())
+    with pytest.raises(DslValidationError):
+        await engine.execute_dsl(
+            raw_dsl={"entity": "iot_alarm", "metrics": ["alarm_count"], "filters": [{"field": "severity", "op": "like_raw", "value": "x"}]},
+            ctx=_make_ctx(),
+        )
+    with pytest.raises(DslValidationError):
+        await engine.execute_dsl(
+            raw_dsl={"entity": "iot_alarm", "metrics": ["alarm_count"]},
+            ctx=_make_ctx(permissions=frozenset({"forms:record:read"})),
+        )
+
+
+@pytest.mark.asyncio
+async def test_nl2dsl_api_endpoints_and_agents() -> None:
+    """验证 /api/v1/ai/ontology、/api/v1/ai/data/query-dsl 与 data-analyst / self-judge 注册。"""
+    import httpx
+    from fastapi import FastAPI
+
+    from ai_service.api.harness_router import build_harness_router
+
+    app = FastAPI()
+    router, reg = build_harness_router(hitl_tickets={})
+    app.include_router(router)
+    assert reg.get_tool("data.query_dsl") is not None
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        ont = await client.get("/api/v1/ai/ontology")
+        assert ont.status_code == 200
+        names = {e["name"] for e in ont.json()["entities"]}
+        assert {"iot_alarm", "iot_device", "form_record", "iam_user"} <= names
+
+        q = await client.post(
+            "/api/v1/ai/data/query-dsl",
+            json={"entity": "iot_alarm", "metrics": ["alarm_count"], "dimensions": ["severity"], "limit": 10},
+        )
+        assert q.status_code == 200
+        assert "root_tenant_id = :root_tenant_id" in q.json()["compiled_sql"]
+        assert q.json()["tenant_injected"] is True
+
+        bad = await client.post(
+            "/api/v1/ai/data/query-dsl",
+            json={"entity": "secret_table", "metrics": ["x"]},
+        )
+        assert bad.status_code == 400
+
+        ag = await client.get("/api/v1/ai/agents")
+        agent_ids = {a["id"] for a in ag.json()}
+        assert "data-analyst" in agent_ids and "self-judge" in agent_ids
+
+
+

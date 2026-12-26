@@ -22,10 +22,12 @@ from pydantic import BaseModel, Field
 from tian_auth_sdk.token import decrypt_field, encrypt_field
 from tian_contracts.ai import HitlApprovalTicket
 
+from ai_service.adapters.data_qa_engine import Nl2DslQueryEngine
 from ai_service.adapters.ledger_memory import InMemorySessionLedger
 from ai_service.adapters.rag_store import ScopedInMemoryRetriever
 from ai_service.adapters.wire_openai import OpenAICompatWireAdapter
 from ai_service.core.contracts import AgentSpec, ModelEndpoint, RunState, ToolExecContext
+from ai_service.core.nl2dsl import DimensionDef, DslValidationError, EntitySchema, MetricDef
 from ai_service.core.orchestrator import MultiAgentOrchestrator
 from ai_service.core.parsing import DocumentParserRegistry
 from ai_service.core.pipeline import AgentPipeline
@@ -34,6 +36,7 @@ from ai_service.core.security import validate_outbound_url
 from ai_service.plugins.context_rag import RagContextProvider
 from ai_service.plugins.context_system import SystemInstructionProvider
 from ai_service.plugins.hooks_audit import InMemoryAuditHook
+from ai_service.plugins.tools_data_qa import DataQueryDslTool
 from ai_service.plugins.tools_iam import FormsBatchUpdateTool, IamListFormsTool
 from ai_service.plugins.tools_iot import IotListAlarmsTool, IotListDevicesTool
 
@@ -160,6 +163,35 @@ class OrchestrateRequest(BaseModel):
     max_parallel_subagents: int = Field(default=3, ge=1, le=6)
     total_token_budget: int = Field(default=24000, ge=2000, le=100000)
     enabled_tools: list[str] | None = None
+
+
+class OntologyMetricInput(BaseModel):
+    name: str = Field(..., min_length=1, max_length=64, pattern=r"^[a-zA-Z_][a-zA-Z0-9_]*$")
+    label: str = Field(..., min_length=1, max_length=80)
+    sql_expr: str = Field(..., min_length=1, max_length=300)
+    description: str = ""
+
+
+class OntologyDimensionInput(BaseModel):
+    name: str = Field(..., min_length=1, max_length=64, pattern=r"^[a-zA-Z_][a-zA-Z0-9_]*$")
+    label: str = Field(..., min_length=1, max_length=80)
+    sql_column: str = Field(..., min_length=1, max_length=120)
+    data_type: str = "string"
+    filterable: bool = True
+    description: str = ""
+
+
+class OntologyEntityCreateRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=64, pattern=r"^[a-zA-Z_][a-zA-Z0-9_]*$")
+    label: str = Field(..., min_length=1, max_length=80)
+    table_name: str = Field(..., min_length=1, max_length=120, pattern=r"^[a-zA-Z_][a-zA-Z0-9_.]*$")
+    description: str = ""
+    tenant_column: str = Field(default="root_tenant_id", pattern=r"^[a-zA-Z_][a-zA-Z0-9_]*$")
+    time_column: str | None = "created_at"
+    required_permission: str = ""
+    metrics: list[OntologyMetricInput] = Field(default_factory=list)
+    dimensions: list[OntologyDimensionInput] = Field(default_factory=list)
+    max_limit: int = Field(default=200, ge=1, le=500)
 
 
 class RagDocCreateRequest(BaseModel):
@@ -298,17 +330,20 @@ def build_harness_router(
     ledger = InMemorySessionLedger()
     audit_hook = InMemoryAuditHook()
     wire_openai = OpenAICompatWireAdapter()
+    nl2dsl_engine = Nl2DslQueryEngine()
 
     registry = (
         HarnessRegistry()
         .register_model(wire_openai)
         .register_retriever(retriever)
+        .register_query_engine(nl2dsl_engine)
         .register_context(SystemInstructionProvider())
         .register_context(RagContextProvider(retriever))
         .register_tool(IotListDevicesTool())
         .register_tool(IotListAlarmsTool())
         .register_tool(IamListFormsTool())
         .register_tool(FormsBatchUpdateTool())
+        .register_tool(DataQueryDslTool(nl2dsl_engine))
         .register_hook(audit_hook)
     )
     pipeline = AgentPipeline(
@@ -921,7 +956,91 @@ def build_harness_router(
             max_steps=4,
             token_budget=6000,
         ),
+        "data-analyst": AgentSpec(
+            id="data-analyst",
+            name="NL2DSL 数据分析专员",
+            role="负责将业务统计问题转化为受控 JSON DSL（严禁手写裸 SQL），执行只读统计分析",
+            system_prompt=(
+                "你是 NL2DSL 数据分析专员。遇到统计/汇总/趋势问题时，必须调用 `data.query_dsl` 工具，"
+                "严格使用 Ontology 中预定义的 entity/metrics/dimensions。严禁编造指标口径或输出裸 SQL。"
+            ),
+            allowed_tools=frozenset({"data.query_dsl"}),
+            max_steps=4,
+            token_budget=6000,
+        ),
+        "self-judge": AgentSpec(
+            id="self-judge",
+            name="独立复核裁判 (Self-Judge)",
+            role="对其他子 Agent 产出的数据结论、指标口径与引用来源做独立核验，拦截幻觉数字",
+            system_prompt=(
+                "你是独立复核裁判（Self-Judge）。请严格检查前序子 Agent 的结论："
+                "1) 每个数字是否都有工具结果或知识库引用支撑；2) 口径与时间范围是否一致；"
+                "3) 是否存在越权或未经验证的推断。输出【通过/需修正】与具体理由。"
+            ),
+            allowed_tools=frozenset(),
+            max_steps=2,
+            token_budget=4000,
+        ),
     }
+
+    # ---------- Ontology 数据本体 & NL2DSL 受控问数 ----------
+    @router.get("/ontology")
+    async def list_ontology_entities() -> dict[str, Any]:
+        return {
+            "engine_id": nl2dsl_engine.id,
+            "entities": [e.to_public_dict() for e in nl2dsl_engine.ontology.list_entities()],
+        }
+
+    @router.post("/ontology", status_code=status.HTTP_201_CREATED)
+    async def upsert_ontology_entity(body: OntologyEntityCreateRequest) -> dict[str, Any]:
+        entity = EntitySchema(
+            name=body.name,
+            label=body.label,
+            table_name=body.table_name,
+            description=body.description,
+            tenant_column=body.tenant_column,
+            time_column=body.time_column,
+            required_permission=body.required_permission,
+            max_limit=body.max_limit,
+            metrics=tuple(MetricDef(m.name, m.label, m.sql_expr, m.description) for m in body.metrics),
+            dimensions=tuple(
+                DimensionDef(d.name, d.label, d.sql_column, d.data_type, d.filterable, d.description)
+                for d in body.dimensions
+            ),
+        )
+        nl2dsl_engine.ontology.register(entity)
+        return entity.to_public_dict()
+
+    @router.post("/data/query-dsl")
+    async def execute_nl2dsl_query(raw_dsl: dict[str, Any], request: Request) -> dict[str, Any]:
+        uid, tid, root_tid, bearer, trace_id = _extract_identity(request)
+        ctx = ToolExecContext(
+            user_id=uid,
+            tenant_id=tid,
+            root_tenant_id=root_tid,
+            session_id="nl2dsl-api",
+            trace_id=trace_id,
+            bearer_token=bearer,
+            permissions=frozenset({"*"}),
+        )
+        t0 = time.perf_counter()
+        try:
+            compiled, result = await nl2dsl_engine.execute_dsl(raw_dsl=raw_dsl, ctx=ctx)
+        except DslValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
+        return {
+            "entity": compiled.entity,
+            "compiled_sql": compiled.sql,
+            "params": compiled.params,
+            "tenant_injected": compiled.tenant_injected,
+            "read_only": compiled.read_only,
+            "columns": result.columns,
+            "rows": result.rows,
+            "row_count": result.row_count,
+            "summary": result.summary,
+            "elapsed_ms": elapsed_ms,
+        }
 
     @router.get("/agents")
     async def list_agents() -> list[dict[str, Any]]:

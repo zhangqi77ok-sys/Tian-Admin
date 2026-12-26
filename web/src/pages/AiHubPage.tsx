@@ -1,13 +1,14 @@
 import React, { useState } from 'react';
-import { BookOpen, Bot, FileCode2, Settings2, Wrench } from 'lucide-react';
+import { BookOpen, Bot, Database, FileCode2, Settings2, Wrench } from 'lucide-react';
 import { AiChatPanel } from '../components/ai/AiChatPanel';
 import { AiFormGenPanel } from '../components/ai/AiFormGenPanel';
 import { AiKnowledgePanel } from '../components/ai/AiKnowledgePanel';
+import { AiOntologyPanel } from '../components/ai/AiOntologyPanel';
 import { AiProviderPanel } from '../components/ai/AiProviderPanel';
 import { AiToolsPanel } from '../components/ai/AiToolsPanel';
 
 export const AiHubPage: React.FC = () => {
-  const [tab, setTab] = useState<'chat' | 'providers' | 'tools' | 'rag' | 'formgen'>('chat');
+  const [tab, setTab] = useState<'chat' | 'providers' | 'tools' | 'rag' | 'ontology' | 'formgen'>('chat');
 
   return (
     <div className="space-y-4">
@@ -58,6 +59,16 @@ export const AiHubPage: React.FC = () => {
             <button
               type="button"
               role="tab"
+              data-active={tab === 'ontology'}
+              className="tian-seg-btn"
+              onClick={() => setTab('ontology')}
+            >
+              <Database className="mr-1 inline h-3.5 w-3.5" />
+              数据本体/NL2DSL
+            </button>
+            <button
+              type="button"
+              role="tab"
               data-active={tab === 'formgen'}
               className="tian-seg-btn"
               onClick={() => setTab('formgen')}
@@ -73,6 +84,7 @@ export const AiHubPage: React.FC = () => {
       {tab === 'providers' && <AiProviderPanel />}
       {tab === 'tools' && <AiToolsPanel />}
       {tab === 'rag' && <AiKnowledgePanel />}
+      {tab === 'ontology' && <AiOntologyPanel />}
       {tab === 'formgen' && <AiFormGenPanel />}
     </div>
   );
