@@ -94,11 +94,6 @@ export const AiChatPanel: React.FC = () => {
   const [providers, setProviders] = useState<ProviderOption[]>([]);
   const [providerId, setProviderId] = useState<string>('');
   const [tools, setTools] = useState<ToolOption[]>([]);
-  const [selectedTools, setSelectedTools] = useState<string[]>([
-    'iot.list_devices',
-    'iot.list_alarms',
-    'forms.list_definitions',
-  ]);
   const [enableRag, setEnableRag] = useState(true);
   // 默认关闭长思考链，让 Qwen3.5 等推理模型在 T4 上秒级响应
   const [enableThinking, setEnableThinking] = useState(false);
@@ -190,7 +185,8 @@ export const AiChatPanel: React.FC = () => {
         title: input.trim().slice(0, 20) || '新对话',
         provider_id: providerId || null,
         enable_rag: enableRag,
-        enabled_tools: selectedTools,
+        // 不再在对话框手动勾选工具，传 null 由 AI 根据权限与工具中心配置自主决策调用
+        enabled_tools: null,
       },
     });
     setSessions((prev) => [res.data, ...prev]);
@@ -212,12 +208,6 @@ export const AiChatPanel: React.FC = () => {
       if (dataUrl) loaded.push(dataUrl);
     }
     setPendingImages((prev) => [...prev, ...loaded].slice(0, 4));
-  };
-
-  const toggleTool = (name: string) => {
-    setSelectedTools((prev) =>
-      prev.includes(name) ? prev.filter((item) => item !== name) : [...prev, name]
-    );
   };
 
   const handleSend = async () => {
@@ -262,7 +252,7 @@ export const AiChatPanel: React.FC = () => {
             message: text || '请分析并协调子任务完成当前请求',
             provider_id: providerId || null,
             enable_thinking: enableThinking,
-            enabled_tools: selectedTools,
+            enabled_tools: null,
             max_rounds: 3,
             max_parallel_subagents: 3,
           }
@@ -271,7 +261,7 @@ export const AiChatPanel: React.FC = () => {
             provider_id: providerId || null,
             enable_rag: enableRag,
             enable_thinking: enableThinking,
-            enabled_tools: selectedTools,
+            enabled_tools: null,
             images: imagesToSend,
           };
 
@@ -568,28 +558,17 @@ export const AiChatPanel: React.FC = () => {
             知识库
           </label>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            {tools.map((t) => {
-              const checked = selectedTools.includes(t.name);
-              return (
-                <button
-                  key={t.name}
-                  type="button"
-                  title={t.description}
-                  onClick={() => toggleTool(t.name)}
-                  className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] transition ${
-                    checked
-                      ? 'border-[#1677ff] bg-blue-50 text-[#1677ff]'
-                      : 'border-slate-200 text-slate-500 hover:bg-slate-50'
-                  }`}
-                >
-                  <Wrench className="h-3 w-3" />
-                  {t.name}
-                  {t.requires_hitl && <span className="text-[10px] text-amber-600">审</span>}
-                </button>
-              );
-            })}
-          </div>
+          <span
+            className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] text-slate-600"
+            title={
+              tools.length > 0
+                ? `已挂载工具（由 AI 自动决定是否调用，高危工具需人工审批）：${tools.map((t) => t.name).join('、')}`
+                : '当前暂无已挂载工具，可在「Skill 与 MCP」中配置'
+            }
+          >
+            <Wrench className="h-3 w-3 text-[#1677ff]" />
+            AI 自动调用工具（{tools.length}）
+          </span>
         </div>
 
         {/* 消息流（按：用户消息 → 思考/工具步骤 → Markdown 最终回答 → 引用角标 顺序整齐渲染） */}
