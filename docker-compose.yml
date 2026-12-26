@@ -253,6 +253,9 @@ services:
       NATS_URL: nats://nats:4222
       IAM_SERVICE_URL: http://iam-service:8001
       IOT_SERVICE_URL: http://iot-service:8002
+      HTTP_PROXY: ${AI_HTTP_PROXY:-http://host.docker.internal:7897}
+      HTTPS_PROXY: ${AI_HTTPS_PROXY:-http://host.docker.internal:7897}
+      NO_PROXY: ${AI_NO_PROXY:-localhost,127.0.0.1,iam-service,iot-service,valkey,nats,postgres,pgbouncer}
       SERVICE_AUTH_REQUIRED: ${SERVICE_AUTH_REQUIRED:-true}
       JWT_SECRET: ${JWT_SECRET:-dev-iam-jwt-secret-change-in-production-32bytes}
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:-dev-internal-context-hmac-secret-32bytes}
