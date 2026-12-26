@@ -1,10 +1,23 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Bot, BookOpen, Check, MessageSquarePlus, Send, ShieldAlert, Wrench, X } from 'lucide-react';
+import {
+  Bot,
+  BookOpen,
+  Brain,
+  Check,
+  ImagePlus,
+  MessageSquarePlus,
+  Send,
+  ShieldAlert,
+  Wrench,
+  X,
+  Zap,
+} from 'lucide-react';
 import { Button } from '../ui/Button';
 import { StatusTag } from '../ui/StatusTag';
 import { toast } from '../ui/Toast';
 import { useApp } from '../../context/AppContext';
 import { apiClient } from '../../lib/apiClient';
+import { MarkdownView } from './MarkdownView';
 
 interface SessionItem {
   id: string;
@@ -29,15 +42,36 @@ interface ToolOption {
   requires_hitl: boolean;
 }
 
+interface ToolStep {
+  id: string;
+  tool: string;
+  status: string;
+  error?: string;
+}
+
 interface ChatBubble {
   id: string;
-  role: 'user' | 'assistant' | 'tool' | 'hitl';
+  role: 'user' | 'assistant' | 'hitl';
   content: string;
+  thinking?: string;
+  toolSteps?: ToolStep[];
+  images?: string[];
   meta?: string;
   status?: string;
   ticketId?: string;
   citations?: Array<{ doc_id: string; title: string; score: number }>;
 }
+
+const STATUS_ZH: Record<string, { label: string; tone: 'green' | 'red' | 'blue' | 'orange' | 'default' }> = {
+  RUNNING: { label: '调用中', tone: 'blue' },
+  COMPLETED: { label: '已完成', tone: 'green' },
+  DENIED: { label: '无权限拦截', tone: 'red' },
+  ERROR: { label: '执行失败', tone: 'red' },
+  TIMEOUT: { label: '执行超时', tone: 'orange' },
+  PENDING: { label: '待人工审批', tone: 'orange' },
+  APPROVED: { label: '已批准', tone: 'green' },
+  REJECTED: { label: '已驳回', tone: 'red' },
+};
 
 export const AiChatPanel: React.FC = () => {
   const { session, currentUser } = useApp();
@@ -55,6 +89,9 @@ export const AiChatPanel: React.FC = () => {
     'forms.list_definitions',
   ]);
   const [enableRag, setEnableRag] = useState(true);
+  // 默认关闭长思考链，让 Qwen3.5 等推理模型在 T4 上秒级响应
+  const [enableThinking, setEnableThinking] = useState(false);
+  const [pendingImages, setPendingImages] = useState<string[]>([]);
   const [messages, setMessages] = useState<ChatBubble[]>([]);
   const [input, setInput] = useState('');
   const [streaming, setStreaming] = useState(false);
@@ -70,14 +107,11 @@ export const AiChatPanel: React.FC = () => {
     ]);
     const sessList = sRes.data || [];
     setSessions(sessList);
-    if (!activeId && sessList.length > 0) {
-      setActiveId(sessList[0].id);
-    }
+    if (!activeId && sessList.length > 0) setActiveId(sessList[0].id);
     const provList = pRes.data || [];
     setProviders(provList);
     if (!providerId && provList.length > 0) {
-      const def = provList.find((p) => p.is_default) || provList[0];
-      setProviderId(def.id);
+      setProviderId((provList.find((p) => p.is_default) || provList[0]).id);
     }
     setTools(rRes.data?.tools || []);
   }, [activeId, providerId]);
@@ -95,23 +129,26 @@ export const AiChatPanel: React.FC = () => {
       Array<{ seq: number; event_type: string; payload: Record<string, unknown> }>
     >(`/ai-api/api/v1/ai/sessions/${sid}/events`, { silentError: true });
     const bubbles: ChatBubble[] = [];
+    let pendingToolSteps: ToolStep[] = [];
     for (const ev of res.data || []) {
       if (ev.event_type === 'USER_MESSAGE') {
+        pendingToolSteps = [];
         bubbles.push({ id: `u-${ev.seq}`, role: 'user', content: String(ev.payload.content || '') });
+      } else if (ev.event_type === 'TOOL_RESULT') {
+        pendingToolSteps.push({
+          id: `t-${ev.seq}`,
+          tool: String(ev.payload.tool || ''),
+          status: String(ev.payload.status || 'COMPLETED'),
+        });
       } else if (ev.event_type === 'ASSISTANT_MESSAGE') {
         bubbles.push({
           id: `a-${ev.seq}`,
           role: 'assistant',
           content: String(ev.payload.content || ''),
+          toolSteps: pendingToolSteps.length > 0 ? [...pendingToolSteps] : undefined,
           citations: (ev.payload.citations as ChatBubble['citations']) || [],
         });
-      } else if (ev.event_type === 'TOOL_RESULT') {
-        bubbles.push({
-          id: `t-${ev.seq}`,
-          role: 'tool',
-          content: `工具 ${String(ev.payload.tool || '')}`,
-          status: String(ev.payload.status || ''),
-        });
+        pendingToolSteps = [];
       } else if (ev.event_type === 'HITL_PAUSED') {
         bubbles.push({
           id: `h-${ev.seq}`,
@@ -143,11 +180,25 @@ export const AiChatPanel: React.FC = () => {
         enabled_tools: selectedTools,
       },
     });
-    const created = res.data;
-    setSessions((prev) => [created, ...prev]);
-    setActiveId(created.id);
+    setSessions((prev) => [res.data, ...prev]);
+    setActiveId(res.data.id);
     setMessages([]);
-    return created.id;
+    return res.data.id;
+  };
+
+  const handleImagePick = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const loaded: string[] = [];
+    for (const file of Array.from(files).slice(0, 4)) {
+      if (!file.type.startsWith('image/')) continue;
+      const dataUrl = await new Promise<string>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.readAsDataURL(file);
+      });
+      if (dataUrl) loaded.push(dataUrl);
+    }
+    setPendingImages((prev) => [...prev, ...loaded].slice(0, 4));
   };
 
   const toggleTool = (name: string) => {
@@ -158,7 +209,7 @@ export const AiChatPanel: React.FC = () => {
 
   const handleSend = async () => {
     const text = input.trim();
-    if (!text || streaming) return;
+    if ((!text && pendingImages.length === 0) || streaming) return;
     if (providers.length === 0) {
       toast.error('请先在「模型渠道」中配置至少一个模型接口');
       return;
@@ -171,12 +222,15 @@ export const AiChatPanel: React.FC = () => {
       sid = created;
     }
 
+    const imagesToSend = [...pendingImages];
     setInput('');
+    setPendingImages([]);
+
     const assistantId = `stream-${Date.now()}`;
     setMessages((prev) => [
       ...prev,
-      { id: `u-${Date.now()}`, role: 'user', content: text },
-      { id: assistantId, role: 'assistant', content: '' },
+      { id: `u-${Date.now()}`, role: 'user', content: text || '（发送了图片）', images: imagesToSend },
+      { id: assistantId, role: 'assistant', content: '', thinking: '', toolSteps: [] },
     ]);
     setStreaming(true);
 
@@ -190,10 +244,12 @@ export const AiChatPanel: React.FC = () => {
         method: 'POST',
         headers,
         body: JSON.stringify({
-          message: text,
+          message: text || '请描述并分析这张图片',
           provider_id: providerId || null,
           enable_rag: enableRag,
+          enable_thinking: enableThinking,
           enabled_tools: selectedTools,
+          images: imagesToSend,
         }),
       });
       if (!resp.ok || !resp.body) {
@@ -225,33 +281,48 @@ export const AiChatPanel: React.FC = () => {
             if (!payloadStr) continue;
             try {
               const data = JSON.parse(payloadStr) as Record<string, unknown>;
-              if (currentEvent === 'token' && data.delta) {
+              if (currentEvent === 'reasoning' && data.delta) {
+                setMessages((prev) =>
+                  prev.map((m) =>
+                    m.id === assistantId
+                      ? { ...m, thinking: (m.thinking || '') + String(data.delta) }
+                      : m
+                  )
+                );
+              } else if (currentEvent === 'token' && data.delta) {
                 setMessages((prev) =>
                   prev.map((m) =>
                     m.id === assistantId ? { ...m, content: m.content + String(data.delta) } : m
                   )
                 );
               } else if (currentEvent === 'tool_start') {
-                setMessages((prev) => [
-                  ...prev,
-                  {
-                    id: `ts-${Date.now()}-${Math.random()}`,
-                    role: 'tool',
-                    content: `正在调用工具：${String(data.tool || '')}`,
-                    status: 'RUNNING',
-                  },
-                ]);
+                const callId = String(data.call_id || Date.now());
+                const toolName = String(data.tool || '');
+                setMessages((prev) =>
+                  prev.map((m) =>
+                    m.id === assistantId
+                      ? {
+                          ...m,
+                          toolSteps: [...(m.toolSteps || []), { id: callId, tool: toolName, status: 'RUNNING' }],
+                        }
+                      : m
+                  )
+                );
               } else if (currentEvent === 'tool_result') {
-                setMessages((prev) => [
-                  ...prev,
-                  {
-                    id: `tr-${Date.now()}-${Math.random()}`,
-                    role: 'tool',
-                    content: `工具完成：${String(data.tool || '')}`,
-                    status: String(data.status || 'COMPLETED'),
-                    meta: data.error ? String(data.error) : undefined,
-                  },
-                ]);
+                const callId = String(data.call_id || '');
+                const toolName = String(data.tool || '');
+                const st = String(data.status || 'COMPLETED');
+                const err = data.error ? String(data.error) : undefined;
+                setMessages((prev) =>
+                  prev.map((m) => {
+                    if (m.id !== assistantId) return m;
+                    const steps = [...(m.toolSteps || [])];
+                    const idx = steps.findIndex((s) => (callId && s.id === callId) || s.tool === toolName);
+                    if (idx >= 0) steps[idx] = { ...steps[idx], status: st, error: err };
+                    else steps.push({ id: callId || `${Date.now()}`, tool: toolName, status: st, error: err });
+                    return { ...m, toolSteps: steps };
+                  })
+                );
               } else if (currentEvent === 'hitl_paused') {
                 setMessages((prev) => [
                   ...prev,
@@ -271,7 +342,7 @@ export const AiChatPanel: React.FC = () => {
                       ? {
                           ...m,
                           citations: cites,
-                          meta: `步数 ${String(data.steps || 1)} · Token ${String(data.total_tokens || 0)}`,
+                          meta: `执行 ${String(data.steps || 1)} 步 · 消耗 ${String(data.total_tokens || 0)} Token`,
                         }
                       : m
                   )
@@ -320,7 +391,7 @@ export const AiChatPanel: React.FC = () => {
         >
           新建对话
         </Button>
-        <div className="mt-3 max-h-[520px] space-y-1.5 overflow-y-auto">
+        <div className="mt-3 max-h-[540px] space-y-1.5 overflow-y-auto">
           {sessions.length === 0 ? (
             <div className="py-10 text-center text-xs text-slate-400">暂无会话，直接提问即可开始</div>
           ) : (
@@ -336,16 +407,15 @@ export const AiChatPanel: React.FC = () => {
                 }`}
               >
                 <div className="truncate">{s.title}</div>
-                <div className="mt-0.5 text-[10px] text-slate-400">累计 {s.total_tokens} tokens</div>
+                <div className="mt-0.5 text-[10px] text-slate-400">累计 {s.total_tokens} Token</div>
               </button>
             ))
           )}
         </div>
       </div>
 
-      {/* 右侧 SSE 流式对话区 */}
-      <div className="ant-card flex min-h-[560px] flex-col p-4 lg:col-span-9">
-        {/* 顶部工具与模型切换条 */}
+      {/* 右侧流式对话区 */}
+      <div className="ant-card flex min-h-[580px] flex-col p-4 lg:col-span-9">
         <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 pb-3 text-xs">
           <select
             className="ant-input w-48 text-xs"
@@ -357,11 +427,25 @@ export const AiChatPanel: React.FC = () => {
             ) : (
               providers.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.name} ({p.model_name})
+                  {p.name}
                 </option>
               ))
             )}
           </select>
+
+          <button
+            type="button"
+            onClick={() => setEnableThinking((v) => !v)}
+            className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] transition ${
+              enableThinking
+                ? 'border-purple-300 bg-purple-50 text-purple-700'
+                : 'border-emerald-300 bg-emerald-50 text-emerald-700'
+            }`}
+            title="快速模式跳过推理模型的长思考链，首字响应显著提速"
+          >
+            {enableThinking ? <Brain className="h-3 w-3" /> : <Zap className="h-3 w-3" />}
+            {enableThinking ? '深度思考' : '快速模式'}
+          </button>
 
           <label className="inline-flex cursor-pointer items-center gap-1 rounded border border-slate-200 px-2 py-1 text-[11px] text-slate-700">
             <input
@@ -370,7 +454,7 @@ export const AiChatPanel: React.FC = () => {
               onChange={(e) => setEnableRag(e.target.checked)}
             />
             <BookOpen className="h-3 w-3 text-[#1677ff]" />
-            知识库问答
+            知识库
           </label>
 
           <div className="flex flex-wrap items-center gap-1.5">
@@ -397,29 +481,17 @@ export const AiChatPanel: React.FC = () => {
           </div>
         </div>
 
-        {/* 消息流 */}
+        {/* 消息流（按：用户消息 → 思考/工具步骤 → Markdown 最终回答 → 引用角标 顺序整齐渲染） */}
         <div className="flex-1 space-y-3 overflow-y-auto py-4 text-xs">
           {messages.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center gap-2 text-slate-400">
               <Bot className="h-8 w-8 text-slate-300" />
-              <span>已接入 12 步 Agent Harness 安全管道，可查设备、告警、表单并自动引用知识库</span>
+              <span>已开启「快速模式」跳过冗长思考链，支持图文提问、工具调用与知识库问答</span>
             </div>
           ) : (
             messages.map((m) => {
-              if (m.role === 'tool') {
-                return (
-                  <div
-                    key={m.id}
-                    className="flex items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] text-slate-600"
-                  >
-                    <Wrench className="h-3.5 w-3.5 text-slate-400" />
-                    <span>{m.content}</span>
-                    {m.status && <StatusTag tone={m.status === 'COMPLETED' ? 'green' : m.status === 'DENIED' ? 'red' : 'blue'}>{m.status}</StatusTag>}
-                    {m.meta && <span className="truncate text-rose-500">{m.meta}</span>}
-                  </div>
-                );
-              }
               if (m.role === 'hitl') {
+                const st = STATUS_ZH[m.status || 'PENDING'] || { label: m.status || '待处理', tone: 'orange' as const };
                 return (
                   <div
                     key={m.id}
@@ -430,9 +502,7 @@ export const AiChatPanel: React.FC = () => {
                         <ShieldAlert className="h-4 w-4" />
                         {m.content}
                       </span>
-                      <StatusTag tone={m.status === 'APPROVED' ? 'green' : m.status === 'REJECTED' ? 'red' : 'orange'}>
-                        {m.status}
-                      </StatusTag>
+                      <StatusTag tone={st.tone}>{st.label}</StatusTag>
                     </div>
                     {m.status === 'PENDING' && m.ticketId && (
                       <div className="mt-2.5 flex gap-2">
@@ -463,13 +533,65 @@ export const AiChatPanel: React.FC = () => {
                   className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
                 >
                   <div
-                    className={`max-w-[82%] rounded-xl px-3.5 py-2.5 leading-relaxed whitespace-pre-wrap ${
+                    className={`max-w-[85%] rounded-xl px-3.5 py-2.5 ${
                       m.role === 'user'
                         ? 'bg-[#1677ff] text-white'
                         : 'border border-slate-200 bg-white text-slate-800'
                     }`}
                   >
-                    {m.content || (streaming ? '思考中...' : '')}
+                    {/* 用户上传的图片缩略图 */}
+                    {m.images && m.images.length > 0 && (
+                      <div className="mb-2 flex flex-wrap gap-2">
+                        {m.images.map((src, i) => (
+                          <img
+                            key={i}
+                            src={src}
+                            alt="上传图片"
+                            className="h-20 w-20 rounded-md border border-white/30 object-cover"
+                          />
+                        ))}
+                      </div>
+                    )}
+
+                    {/* 思考过程折叠区 */}
+                    {m.role === 'assistant' && m.thinking && (
+                      <details className="mb-2 rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-500">
+                        <summary className="cursor-pointer font-medium text-slate-600">
+                          查看思考过程（{m.thinking.length} 字）
+                        </summary>
+                        <div className="mt-1 whitespace-pre-wrap leading-relaxed">{m.thinking}</div>
+                      </details>
+                    )}
+
+                    {/* 工具执行步骤（整齐置顶于最终回答之上） */}
+                    {m.role === 'assistant' && m.toolSteps && m.toolSteps.length > 0 && (
+                      <div className="mb-2 flex flex-col gap-1 border-b border-slate-100 pb-2">
+                        {m.toolSteps.map((step) => {
+                          const st = STATUS_ZH[step.status] || { label: step.status, tone: 'default' as const };
+                          return (
+                            <div
+                              key={step.id}
+                              className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600"
+                            >
+                              <Wrench className="h-3 w-3 text-slate-400" />
+                              <span className="font-mono">{step.tool}</span>
+                              <StatusTag tone={st.tone}>{st.label}</StatusTag>
+                              {step.error && <span className="truncate text-rose-500">{step.error}</span>}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* 正文：用户纯文本 / 助手安全 Markdown 渲染 */}
+                    {m.role === 'user' ? (
+                      <div className="whitespace-pre-wrap text-xs leading-relaxed">{m.content}</div>
+                    ) : m.content ? (
+                      <MarkdownView content={m.content} />
+                    ) : (
+                      <div className="text-xs text-slate-400">{streaming ? '正在生成回复...' : ''}</div>
+                    )}
+
                     {m.citations && m.citations.length > 0 && (
                       <div className="mt-2 flex flex-wrap gap-1 border-t border-slate-100 pt-1.5">
                         {m.citations.map((c, i) => (
@@ -491,12 +613,43 @@ export const AiChatPanel: React.FC = () => {
           <div ref={bottomRef} />
         </div>
 
+        {/* 待发送图片预览条 */}
+        {pendingImages.length > 0 && (
+          <div className="mb-2 flex flex-wrap gap-2 border-t border-slate-100 pt-2">
+            {pendingImages.map((src, idx) => (
+              <div key={idx} className="relative">
+                <img src={src} alt="预览" className="h-14 w-14 rounded-md border border-slate-200 object-cover" />
+                <button
+                  type="button"
+                  onClick={() => setPendingImages((prev) => prev.filter((_, i) => i !== idx))}
+                  className="absolute -top-1.5 -right-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-slate-800 text-[10px] text-white"
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
         {/* 底部输入栏 */}
         <div className="flex items-end gap-2 border-t border-slate-100 pt-3">
+          <label
+            title="上传图片（支持多模态视觉模型分析）"
+            className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-600 hover:border-blue-300 hover:bg-blue-50 hover:text-[#1677ff]"
+          >
+            <ImagePlus className="h-4 w-4" />
+            <input
+              type="file"
+              accept="image/*"
+              multiple
+              className="hidden"
+              onChange={(e) => void handleImagePick(e.target.files)}
+            />
+          </label>
           <textarea
             rows={2}
             className="ant-input flex-1 text-xs"
-            placeholder="输入问题，例如：帮我查最近有哪些高温告警？或根据应急预案怎么处置？（Ctrl+Enter 发送）"
+            placeholder="输入问题，或上传现场照片提问（Ctrl+Enter 发送）"
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {

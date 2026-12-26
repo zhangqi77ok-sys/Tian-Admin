@@ -9,15 +9,25 @@ interface RagDocItem {
   doc_id: string;
   title: string;
   category: string;
+  chunk_strategy?: string;
+  tags?: string[];
   chunk_count: number;
-  allowed_dept_ids: string[];
-  allowed_roles: string[];
 }
+
+const STRATEGY_ZH: Record<string, string> = {
+  paragraph: '按段落',
+  fixed: '固定窗口',
+  parent_child: '父子分片',
+};
 
 export const AiKnowledgePanel: React.FC = () => {
   const [docs, setDocs] = useState<RagDocItem[]>([]);
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState('SOP');
+  const [strategy, setStrategy] = useState<'paragraph' | 'fixed' | 'parent_child'>('parent_child');
+  const [chunkSize, setChunkSize] = useState('500');
+  const [chunkOverlap, setChunkOverlap] = useState('80');
+  const [tagsInput, setTagsInput] = useState('');
   const [content, setContent] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -35,15 +45,28 @@ export const AiKnowledgePanel: React.FC = () => {
       toast.error('请填写文档标题与正文内容');
       return;
     }
+    const tags = tagsInput
+      .split(/[,，\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
     setBusy('ingest');
     try {
       const res = await apiClient.request<{ chunk_count: number }>('/ai-api/api/v1/ai/rag/documents', {
         method: 'POST',
-        body: { title: title.trim(), category, content },
+        body: {
+          title: title.trim(),
+          category,
+          chunk_strategy: strategy,
+          chunk_size: Number(chunkSize) || 500,
+          chunk_overlap: Number(chunkOverlap) || 80,
+          tags,
+          content,
+        },
       });
       setTitle('');
       setContent('');
-      toast.success(`已自动切片入库（${res.data.chunk_count} 段）`);
+      setTagsInput('');
+      toast.success(`已按「${STRATEGY_ZH[strategy]}」切片入库（${res.data.chunk_count} 段）`);
       await loadDocs();
     } finally {
       setBusy(null);
@@ -53,11 +76,9 @@ export const AiKnowledgePanel: React.FC = () => {
   const handleFilePick = async (file: File | undefined) => {
     if (!file) return;
     const text = await file.text();
-    if (!title.trim()) {
-      setTitle(file.name.replace(/\.(md|txt)$/i, ''));
-    }
+    if (!title.trim()) setTitle(file.name.replace(/\.(md|txt)$/i, ''));
     setContent(text);
-    toast.info(`已读取 ${file.name}，点击「切片入库」完成上传`);
+    toast.info(`已读取 ${file.name}，选择分片方式后点击「切片入库」`);
   };
 
   const handleDelete = async (docId: string) => {
@@ -87,6 +108,7 @@ export const AiKnowledgePanel: React.FC = () => {
             />
           </label>
         </div>
+
         <div className="grid grid-cols-3 gap-2">
           <input
             className="ant-input col-span-2"
@@ -101,10 +123,55 @@ export const AiKnowledgePanel: React.FC = () => {
             <option value="GENERAL">通用文档</option>
           </select>
         </div>
+
+        {/* 分片方式与父子分片参数 */}
+        <div className="space-y-2 rounded-md border border-slate-200 bg-slate-50/60 p-3">
+          <div className="font-medium text-slate-700">分片策略</div>
+          <select
+            className="ant-input w-full"
+            value={strategy}
+            onChange={(e) => setStrategy(e.target.value as 'paragraph' | 'fixed' | 'parent_child')}
+          >
+            <option value="parent_child">父子分片（推荐：小块精准检索 + 返回完整父段）</option>
+            <option value="paragraph">按段落自然切分（适合结构清晰的制度）</option>
+            <option value="fixed">固定长度 + 重叠窗口（适合长篇纯文本）</option>
+          </select>
+          {strategy !== 'paragraph' && (
+            <div className="grid grid-cols-2 gap-2">
+              <label>
+                <span className="mb-0.5 block text-[11px] text-slate-500">切片大小（字符）</span>
+                <input
+                  className="ant-input w-full font-mono"
+                  value={chunkSize}
+                  onChange={(e) => setChunkSize(e.target.value)}
+                />
+              </label>
+              <label>
+                <span className="mb-0.5 block text-[11px] text-slate-500">重叠窗口（字符）</span>
+                <input
+                  className="ant-input w-full font-mono"
+                  value={chunkOverlap}
+                  onChange={(e) => setChunkOverlap(e.target.value)}
+                />
+              </label>
+            </div>
+          )}
+        </div>
+
+        <label className="block">
+          <span className="mb-1 block text-slate-600">文档标签（逗号或空格分隔）</span>
+          <input
+            className="ant-input w-full"
+            placeholder="如：化工, 安全规范, 动火"
+            value={tagsInput}
+            onChange={(e) => setTagsInput(e.target.value)}
+          />
+        </label>
+
         <textarea
-          rows={9}
+          rows={6}
           className="ant-input w-full"
-          placeholder="粘贴规章制度正文，系统会按空行自动分段切片并严格按当前集团隔离存储..."
+          placeholder="粘贴规章制度正文，系统将严格按当前集团隔离存储..."
           value={content}
           onChange={(e) => setContent(e.target.value)}
         />
@@ -123,6 +190,8 @@ export const AiKnowledgePanel: React.FC = () => {
               <tr>
                 <th>文档标题</th>
                 <th>分类</th>
+                <th>分片方式</th>
+                <th>标签</th>
                 <th>切片数</th>
                 <th>操作</th>
               </tr>
@@ -130,7 +199,7 @@ export const AiKnowledgePanel: React.FC = () => {
             <tbody>
               {docs.length === 0 ? (
                 <tr>
-                  <td colSpan={4} className="py-12 text-center text-xs text-slate-400">
+                  <td colSpan={6} className="py-12 text-center text-xs text-slate-400">
                     暂无知识库文档，左侧导入后即可在「智能对话」中自动引用回答
                   </td>
                 </tr>
@@ -140,6 +209,27 @@ export const AiKnowledgePanel: React.FC = () => {
                     <td className="font-medium text-slate-900">{d.title}</td>
                     <td>
                       <StatusTag tone="blue">{d.category}</StatusTag>
+                    </td>
+                    <td>
+                      <StatusTag tone={d.chunk_strategy === 'parent_child' ? 'purple' : 'default'}>
+                        {STRATEGY_ZH[d.chunk_strategy || 'paragraph'] || d.chunk_strategy}
+                      </StatusTag>
+                    </td>
+                    <td>
+                      <div className="flex flex-wrap gap-1">
+                        {(d.tags || []).length === 0 ? (
+                          <span className="text-[11px] text-slate-400">-</span>
+                        ) : (
+                          (d.tags || []).map((tg) => (
+                            <span
+                              key={tg}
+                              className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600"
+                            >
+                              {tg}
+                            </span>
+                          ))
+                        )}
+                      </div>
                     </td>
                     <td className="font-mono text-xs text-slate-500">{d.chunk_count} 段</td>
                     <td>

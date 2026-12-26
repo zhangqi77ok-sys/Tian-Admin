@@ -1,19 +1,13 @@
 import React, { useState } from 'react';
-import { BookOpen, Bot, FileCode2, Settings2 } from 'lucide-react';
+import { BookOpen, Bot, FileCode2, Settings2, Wrench } from 'lucide-react';
 import { AiChatPanel } from '../components/ai/AiChatPanel';
 import { AiFormGenPanel } from '../components/ai/AiFormGenPanel';
 import { AiKnowledgePanel } from '../components/ai/AiKnowledgePanel';
 import { AiProviderPanel } from '../components/ai/AiProviderPanel';
+import { AiToolsPanel } from '../components/ai/AiToolsPanel';
 
-/**
- * AI 智能中枢壳层（按组件插件化拆分）：
- * - 智能对话：12 步 Agent Harness 流式 SSE + 工具调用 + HITL 人工审批
- * - 模型渠道：OpenAI 兼容接口（DeepSeek/Qwen/Kimi/Ollama）+ 插件注册表自省
- * - 企业知识库：租户隔离文档切片台账（支持 .md / .txt 上传）
- * - 表单生成：自然语言生成 Schema 并一键入库动态表单引擎
- */
 export const AiHubPage: React.FC = () => {
-  const [tab, setTab] = useState<'chat' | 'providers' | 'rag' | 'formgen'>('chat');
+  const [tab, setTab] = useState<'chat' | 'providers' | 'tools' | 'rag' | 'formgen'>('chat');
 
   return (
     <div className="space-y-4">
@@ -44,6 +38,16 @@ export const AiHubPage: React.FC = () => {
             <button
               type="button"
               role="tab"
+              data-active={tab === 'tools'}
+              className="tian-seg-btn"
+              onClick={() => setTab('tools')}
+            >
+              <Wrench className="mr-1 inline h-3.5 w-3.5" />
+              工具管理
+            </button>
+            <button
+              type="button"
+              role="tab"
               data-active={tab === 'rag'}
               className="tian-seg-btn"
               onClick={() => setTab('rag')}
@@ -67,6 +71,7 @@ export const AiHubPage: React.FC = () => {
 
       {tab === 'chat' && <AiChatPanel />}
       {tab === 'providers' && <AiProviderPanel />}
+      {tab === 'tools' && <AiToolsPanel />}
       {tab === 'rag' && <AiKnowledgePanel />}
       {tab === 'formgen' && <AiFormGenPanel />}
     </div>

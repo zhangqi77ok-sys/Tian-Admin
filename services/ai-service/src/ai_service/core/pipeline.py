@@ -57,10 +57,20 @@ class AgentPipeline:
 
         # ③ 执行 ContextProvider 插件注入上下文（固定前缀靠前命中 Prompt Cache）
         context_msgs = await self._build_context_messages(state)
-        if not state.messages:
-            state.messages = [*context_msgs, {"role": "user", "content": state.user_input}]
+        user_msg_content: Any
+        if state.images:
+            # OpenAI Vision 标准多模态消息体
+            parts: list[dict[str, Any]] = [{"type": "text", "text": state.user_input}]
+            for img_url in state.images:
+                parts.append({"type": "image_url", "image_url": {"url": img_url}})
+            user_msg_content = parts
         else:
-            state.messages = [*context_msgs, *state.messages, {"role": "user", "content": state.user_input}]
+            user_msg_content = state.user_input
+
+        if not state.messages:
+            state.messages = [*context_msgs, {"role": "user", "content": user_msg_content}]
+        else:
+            state.messages = [*context_msgs, *state.messages, {"role": "user", "content": user_msg_content}]
 
         adapter = self.registry.get_model(state.endpoint.provider_type)
         if adapter is None:
@@ -110,6 +120,8 @@ class AgentPipeline:
                 if chunk.kind == "text_delta" and chunk.text:
                     step_text_parts.append(chunk.text)
                     yield PipelineEvent(type="token", data={"delta": chunk.text})
+                elif chunk.kind == "reasoning_delta" and chunk.text:
+                    yield PipelineEvent(type="reasoning", data={"delta": chunk.text})
                 elif chunk.kind == "tool_call" and chunk.tool_call is not None:
                     step_tool_calls.append(chunk.tool_call)
                 elif chunk.kind == "usage":

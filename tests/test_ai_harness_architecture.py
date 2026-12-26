@@ -302,3 +302,38 @@ async def test_harness_fastapi_router_providers_rag_and_sessions() -> None:
         s_list = await client.get("/api/v1/ai/sessions", headers={"X-Tenant-Id": "tenant-a"})
         assert len(s_list.json()) == 1
 
+        # 6. Dynamic custom tool registration & deletion
+        ct = await client.post(
+            "/api/v1/ai/tools/custom",
+            json={
+                "name": "iot.get_summary",
+                "description": "获取 IoT 设备汇总统计",
+                "method": "GET",
+                "url": "http://iot-service:8002/api/v1/iot/summary",
+                "risk_level": "LOW",
+            },
+        )
+        assert ct.status_code == 201
+        assert "iot.get_summary" in (await client.get("/api/v1/ai/harness/registry")).json()["plugins"]["tools"]
+        assert (await client.delete("/api/v1/ai/tools/custom/iot.get_summary")).status_code == 200
+
+        # 7. Parent-child chunking & tags on RAG document
+        pc = await client.post(
+            "/api/v1/ai/rag/documents",
+            headers={"X-Tenant-Id": "tenant-a"},
+            json={
+                "title": "安全操作规程",
+                "category": "SOP",
+                "chunk_strategy": "parent_child",
+                "chunk_size": 300,
+                "chunk_overlap": 40,
+                "tags": ["化工", "安全"],
+                "content": "这是一段较长的安全生产操作规范。" * 40,
+            },
+        )
+        assert pc.status_code == 201
+        assert pc.json()["chunk_count"] >= 2
+        docs = (await client.get("/api/v1/ai/rag/documents", headers={"X-Tenant-Id": "tenant-a"})).json()
+        assert docs[0]["chunk_strategy"] == "parent_child"
+        assert docs[0]["tags"] == ["化工", "安全"]
+

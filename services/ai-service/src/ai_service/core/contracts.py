@@ -45,6 +45,8 @@ class ModelEndpoint:
     context_window: int = 32_768
     max_output_tokens: int = 2_048
     timeout_seconds: float = 45.0
+    # 是否启用推理模型（如 Qwen3.5 / DeepSeek-R1）的长思考链；关闭可大幅降低首字延迟
+    enable_thinking: bool = False
 
 
 @dataclass(frozen=True)
@@ -151,6 +153,8 @@ class RunState:
     endpoint: ModelEndpoint
     enable_rag: bool = True
     enabled_tools: set[str] | None = None
+    # 可选图片（data:image/...;base64,...）供支持视觉的模型进行多模态理解
+    images: list[str] = field(default_factory=list)
     max_steps: int = 6
     token_budget: int = 16_000
     step: int = 0

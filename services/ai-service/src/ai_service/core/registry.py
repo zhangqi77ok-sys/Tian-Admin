@@ -44,6 +44,10 @@ class HarnessRegistry:
         self._tools[tool.name] = tool
         return self
 
+    def unregister_tool(self, name: str) -> bool:
+        """动态移除自定义工具插件（供管理页面热更新/删除）。"""
+        return self._tools.pop(name, None) is not None
+
     def register_context(self, provider: ContextProvider) -> HarnessRegistry:
         if provider.id in self._contexts:
             raise ValueError(f"Duplicate context provider: {provider.id}")

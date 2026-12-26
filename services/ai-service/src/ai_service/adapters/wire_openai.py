@@ -57,6 +57,10 @@ class OpenAICompatWireAdapter:
             "stream_options": {"include_usage": True},
             "max_tokens": endpoint.max_output_tokens,
         }
+        # 对 Qwen3.5 / Ollama 等思考模型按需关闭思考链，避免 T4 上首字等待 30~60s
+        if not endpoint.enable_thinking:
+            body["think"] = False
+            body["chat_template_kwargs"] = {"enable_thinking": False}
         if tools:
             body["tools"] = tools
             body["tool_choice"] = "auto"
@@ -100,6 +104,11 @@ class OpenAICompatWireAdapter:
                     continue
                 choice = choices[0]
                 delta = choice.get("delta") or {}
+
+                if delta.get("reasoning_content"):
+                    yield WireChunk(kind="reasoning_delta", text=str(delta["reasoning_content"]))
+                elif delta.get("reasoning"):
+                    yield WireChunk(kind="reasoning_delta", text=str(delta["reasoning"]))
 
                 if delta.get("content"):
                     yield WireChunk(kind="text_delta", text=str(delta["content"]))

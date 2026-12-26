@@ -134,8 +134,58 @@ class RagDocCreateRequest(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     content: str = Field(min_length=1)
     category: str = Field(default="GENERAL", max_length=64)
+    chunk_strategy: str = Field(default="paragraph")  # paragraph | fixed | parent_child
+    chunk_size: int = Field(default=500, ge=100, le=4000)
+    chunk_overlap: int = Field(default=80, ge=0, le=1000)
+    tags: list[str] = Field(default_factory=list)
     allowed_dept_ids: list[str] = Field(default_factory=list)
     allowed_roles: list[str] = Field(default_factory=list)
+
+
+class CustomToolCreateRequest(BaseModel):
+    """管理员通过页面动态注册的 HTTP API 工具插件。"""
+
+    name: str = Field(min_length=2, max_length=64)
+    description: str = Field(min_length=2, max_length=300)
+    method: str = Field(default="GET")  # GET | POST
+    url: str = Field(min_length=4, max_length=512)
+    required_permission: str = Field(default="*", max_length=128)
+    risk_level: str = Field(default="LOW")  # LOW | MEDIUM | HIGH | CRITICAL
+    requires_hitl: bool = False
+    input_schema: dict[str, Any] = Field(default_factory=lambda: {"type": "object", "properties": {}})
+
+
+class DynamicHttpTool:
+    """运行期动态构建的 HTTP 工具插件（支持透传当前用户 Bearer JWT）。"""
+
+    timeout_seconds = 10.0
+
+    def __init__(self, spec: CustomToolCreateRequest) -> None:
+        self.name = spec.name.strip()
+        self.description = spec.description.strip()
+        self.method = spec.method.upper() if spec.method.upper() in ("GET", "POST") else "GET"
+        self.url = spec.url.strip()
+        self.required_permission = spec.required_permission.strip() or "*"
+        self.risk_level = spec.risk_level.upper()
+        self.requires_hitl = bool(spec.requires_hitl) or self.risk_level in ("HIGH", "CRITICAL")
+        self.input_schema = spec.input_schema or {"type": "object", "properties": {}}
+
+    async def execute(self, args: dict[str, Any], ctx: ToolExecContext) -> dict[str, Any]:
+        validate_outbound_url(self.url)
+        headers = {"X-Trace-Id": ctx.trace_id, "X-Tenant-Id": ctx.tenant_id}
+        if ctx.bearer_token:
+            headers["Authorization"] = f"Bearer {ctx.bearer_token}"
+        async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+            if self.method == "POST":
+                resp = await client.post(self.url, json=args, headers=headers)
+            else:
+                resp = await client.get(self.url, params=args, headers=headers)
+            if resp.status_code >= 400:
+                return {"error": f"工具接口返回 {resp.status_code}", "detail": resp.text[:300]}
+            try:
+                return resp.json()
+            except Exception:
+                return {"text": resp.text[:2000]}
 
 
 class SessionCreateRequest(BaseModel):
@@ -150,6 +200,10 @@ class ChatRequest(BaseModel):
     provider_id: str | None = None
     enable_rag: bool | None = None
     enabled_tools: list[str] | None = None
+    # 是否启用推理模型长思考链（默认 False，大幅提升 T4 / 推理模型首字响应速度）
+    enable_thinking: bool = False
+    # 可选图片列表（data:image/...;base64,...）
+    images: list[str] = Field(default_factory=list)
     max_steps: int = Field(default=6, ge=1, le=12)
 
 
@@ -209,6 +263,7 @@ def build_harness_router(
 
     providers: dict[str, ProviderRecord] = {}
     sessions: dict[str, SessionRecord] = {}
+    custom_tools: dict[str, CustomToolCreateRequest] = {}
 
     def _visible_providers(root_tid: str) -> list[ProviderRecord]:
         return [
@@ -316,6 +371,47 @@ def build_harness_router(
         except Exception as exc:
             return {"ok": False, "status": 0, "latency_ms": round((time.perf_counter() - t0) * 1000, 1), "detail": str(exc)}
 
+    # ---------- 动态业务工具管理（无需改代码即可插拔 HTTP 工具） ----------
+    @router.get("/tools/custom")
+    async def list_custom_tools() -> list[dict[str, Any]]:
+        return [
+            {
+                "name": t.name,
+                "description": t.description,
+                "method": t.method,
+                "url": t.url,
+                "required_permission": t.required_permission,
+                "risk_level": t.risk_level,
+                "requires_hitl": t.requires_hitl,
+                "input_schema": t.input_schema,
+            }
+            for t in custom_tools.values()
+        ]
+
+    @router.post("/tools/custom", status_code=status.HTTP_201_CREATED)
+    async def register_custom_tool(body: CustomToolCreateRequest) -> dict[str, Any]:
+        try:
+            validate_outbound_url(body.url)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if body.name in custom_tools:
+            registry.unregister_tool(body.name)
+        tool = DynamicHttpTool(body)
+        try:
+            registry.register_tool(tool)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=f"工具名冲突: {exc}") from exc
+        custom_tools[tool.name] = body
+        return {"registered": True, "name": tool.name, "risk_level": tool.risk_level}
+
+    @router.delete("/tools/custom/{tool_name}")
+    async def delete_custom_tool(tool_name: str) -> dict[str, Any]:
+        if tool_name not in custom_tools:
+            raise HTTPException(status_code=404, detail="自定义工具不存在（内置工具不可删除）")
+        custom_tools.pop(tool_name, None)
+        registry.unregister_tool(tool_name)
+        return {"deleted": True, "name": tool_name}
+
     # ---------- 知识库文档 CRUD ----------
     @router.get("/rag/documents")
     async def list_rag_documents(request: Request) -> list[dict[str, Any]]:
@@ -332,11 +428,21 @@ def build_harness_router(
             tenant_id=tid,
             title=body.title.strip(),
             content=body.content,
+            chunk_strategy=body.chunk_strategy,
+            chunk_size=body.chunk_size,
+            chunk_overlap=body.chunk_overlap,
+            tags=body.tags,
             allowed_dept_ids=body.allowed_dept_ids,
             allowed_roles=body.allowed_roles,
             metadata={"category": body.category},
         )
-        return {"doc_id": doc_id, "title": body.title.strip(), "chunk_count": count}
+        return {
+            "doc_id": doc_id,
+            "title": body.title.strip(),
+            "chunk_strategy": body.chunk_strategy,
+            "tags": body.tags,
+            "chunk_count": count,
+        }
 
     @router.delete("/rag/documents/{doc_id}")
     async def delete_rag_document(doc_id: str, request: Request) -> dict[str, Any]:
@@ -426,6 +532,7 @@ def build_harness_router(
             api_key=api_key,
             context_window=prov.context_window,
             timeout_seconds=prov.timeout_sec,
+            enable_thinking=body.enable_thinking,
         )
 
         # 从 Append-Only 账本恢复最近的文本对话上下文
@@ -455,6 +562,7 @@ def build_harness_router(
             endpoint=endpoint,
             enable_rag=body.enable_rag if body.enable_rag is not None else sess.enable_rag,
             enabled_tools=set(enabled_tools) if enabled_tools is not None else None,
+            images=list(body.images or [])[:4],
             max_steps=body.max_steps,
             messages=history_msgs,
         )
