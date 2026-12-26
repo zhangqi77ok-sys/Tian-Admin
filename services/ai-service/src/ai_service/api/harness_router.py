@@ -1,0 +1,496 @@
+"""L3 接入层路由：将 Tian Agent Harness 暴露为标准 HTTP + SSE 流式接口。
+
+设计原则：
+- 薄路由层：只做请求参数校验、从 request.state.tenant_context 提取零信任身份、
+  组装 RunState 并以 SSE 流式转发 PipelineEvent；
+- 严禁在本文件编写提示词拼接、脱敏或权限交集逻辑（全部下沉至 L0 `core/` 与 L2 `plugins/`）。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+import uuid
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx
+from fastapi import APIRouter, HTTPException, Request, status
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+from tian_auth_sdk.token import decrypt_field, encrypt_field
+from tian_contracts.ai import HitlApprovalTicket
+
+from ai_service.adapters.ledger_memory import InMemorySessionLedger
+from ai_service.adapters.rag_store import ScopedInMemoryRetriever
+from ai_service.adapters.wire_openai import OpenAICompatWireAdapter
+from ai_service.core.contracts import ModelEndpoint, RunState, ToolExecContext
+from ai_service.core.pipeline import AgentPipeline
+from ai_service.core.registry import HarnessRegistry
+from ai_service.core.security import validate_outbound_url
+from ai_service.plugins.context_rag import RagContextProvider
+from ai_service.plugins.context_system import SystemInstructionProvider
+from ai_service.plugins.hooks_audit import InMemoryAuditHook
+from ai_service.plugins.tools_iam import FormsBatchUpdateTool, IamListFormsTool
+from ai_service.plugins.tools_iot import IotListAlarmsTool, IotListDevicesTool
+
+
+def _enc_key() -> bytes:
+    import hashlib
+
+    raw = os.getenv("INTERNAL_AUTH_SECRET", "dev-internal-context-hmac-secret-32bytes")
+    return hashlib.sha256(raw.encode("utf-8")).digest()
+
+
+def _mask_key(api_key: str) -> str:
+    if not api_key:
+        return ""
+    if len(api_key) <= 8:
+        return "****"
+    return f"{api_key[:3]}****{api_key[-4:]}"
+
+
+def _extract_identity(request: Request) -> tuple[str, str, str, str | None, str]:
+    """从零信任中间件注入的 TenantContext 提取身份（单测未启中间件时兜底默认）。"""
+    ctx = getattr(request.state, "tenant_context", None)
+    auth_hdr = request.headers.get("Authorization", "")
+    bearer = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else None
+    trace_id = request.headers.get("X-Trace-Id") or uuid.uuid4().hex
+    if ctx is not None:
+        return (
+            str(ctx.user_id),
+            str(ctx.effective_tenant_id),
+            str(ctx.root_tenant_id),
+            bearer,
+            trace_id,
+        )
+    fallback_tid = request.headers.get("X-Tenant-Id") or "default"
+    return ("anonymous", fallback_tid, fallback_tid, bearer, trace_id)
+
+
+@dataclass
+class ProviderRecord:
+    id: str
+    root_tenant_id: str | None  # None 表示平台默认渠道
+    name: str
+    provider_type: str
+    base_url: str
+    model_name: str
+    api_key_enc: str | None
+    context_window: int = 32768
+    timeout_sec: float = 45.0
+    is_default: bool = False
+    is_enabled: bool = True
+
+    def to_public(self) -> dict[str, Any]:
+        plain = ""
+        if self.api_key_enc:
+            try:
+                plain = decrypt_field(self.api_key_enc, _enc_key())
+            except Exception:
+                plain = ""
+        return {
+            "id": self.id,
+            "name": self.name,
+            "provider_type": self.provider_type,
+            "base_url": self.base_url,
+            "model_name": self.model_name,
+            "api_key_masked": _mask_key(plain),
+            "has_api_key": bool(self.api_key_enc),
+            "context_window": self.context_window,
+            "timeout_sec": self.timeout_sec,
+            "is_default": self.is_default,
+            "is_enabled": self.is_enabled,
+        }
+
+
+@dataclass
+class SessionRecord:
+    id: str
+    tenant_id: str
+    root_tenant_id: str
+    user_id: str
+    title: str
+    provider_id: str | None = None
+    enable_rag: bool = True
+    enabled_tools: list[str] = field(default_factory=list)
+    total_tokens: int = 0
+    updated_at: float = field(default_factory=time.time)
+
+
+class ProviderCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    provider_type: str = Field(default="openai_compat")
+    base_url: str = Field(min_length=4, max_length=512)
+    model_name: str = Field(min_length=1, max_length=128)
+    api_key: str = Field(default="")
+    context_window: int = Field(default=32768, ge=1024, le=1_000_000)
+    timeout_sec: float = Field(default=45.0, ge=5.0, le=180.0)
+    is_default: bool = False
+
+
+class RagDocCreateRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    content: str = Field(min_length=1)
+    category: str = Field(default="GENERAL", max_length=64)
+    allowed_dept_ids: list[str] = Field(default_factory=list)
+    allowed_roles: list[str] = Field(default_factory=list)
+
+
+class SessionCreateRequest(BaseModel):
+    title: str = Field(default="新对话", max_length=200)
+    provider_id: str | None = None
+    enable_rag: bool = True
+    enabled_tools: list[str] = Field(default_factory=list)
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=16_000)
+    provider_id: str | None = None
+    enable_rag: bool | None = None
+    enabled_tools: list[str] | None = None
+    max_steps: int = Field(default=6, ge=1, le=12)
+
+
+class _DictHitlGate:
+    """将 Harness 挂起的高危审批单直接写入 ai-service 既有 HITL 队列，兼容既有审批接口。"""
+
+    def __init__(self, tickets: dict[str, HitlApprovalTicket], persist_fn: Any = None) -> None:
+        self._tickets = tickets
+        self._persist = persist_fn
+
+    async def create_ticket(self, *, state: RunState, tool_name: str, args: dict[str, Any], reason: str) -> str:
+        ticket = HitlApprovalTicket(
+            ticket_id=str(uuid.uuid4()),
+            tenant_id=state.ctx.tenant_id,
+            agent_id=state.agent_id,
+            acting_on_behalf_of=state.ctx.user_id,
+            tool_name=tool_name,
+            arguments=args,
+            status="PENDING",
+        )
+        self._tickets[ticket.ticket_id] = ticket
+        if self._persist is not None:
+            await self._persist(ticket)
+        return ticket.ticket_id
+
+
+def build_harness_router(
+    *,
+    hitl_tickets: dict[str, HitlApprovalTicket],
+    persist_ticket_fn: Any = None,
+) -> tuple[APIRouter, HarnessRegistry]:
+    """装配默认微内核注册表并返回 (FastAPI Router, HarnessRegistry)。"""
+    router = APIRouter(prefix="/api/v1/ai", tags=["ai-harness"])
+
+    retriever = ScopedInMemoryRetriever()
+    ledger = InMemorySessionLedger()
+    audit_hook = InMemoryAuditHook()
+    wire_openai = OpenAICompatWireAdapter()
+
+    registry = (
+        HarnessRegistry()
+        .register_model(wire_openai)
+        .register_retriever(retriever)
+        .register_context(SystemInstructionProvider())
+        .register_context(RagContextProvider(retriever))
+        .register_tool(IotListDevicesTool())
+        .register_tool(IotListAlarmsTool())
+        .register_tool(IamListFormsTool())
+        .register_tool(FormsBatchUpdateTool())
+        .register_hook(audit_hook)
+    )
+    pipeline = AgentPipeline(
+        registry=registry,
+        ledger=ledger,
+        hitl_gate=_DictHitlGate(hitl_tickets, persist_ticket_fn),
+    )
+
+    providers: dict[str, ProviderRecord] = {}
+    sessions: dict[str, SessionRecord] = {}
+
+    def _visible_providers(root_tid: str) -> list[ProviderRecord]:
+        return [
+            p for p in providers.values() if p.root_tenant_id is None or p.root_tenant_id == root_tid
+        ]
+
+    def _resolve_provider(root_tid: str, provider_id: str | None) -> ProviderRecord | None:
+        visible = _visible_providers(root_tid)
+        if provider_id:
+            found = next((p for p in visible if p.id == provider_id and p.is_enabled), None)
+            if found:
+                return found
+        default_p = next((p for p in visible if p.is_default and p.is_enabled), None)
+        if default_p:
+            return default_p
+        return next((p for p in visible if p.is_enabled), None)
+
+    # ---------- 注册表自省 ----------
+    @router.get("/harness/registry")
+    async def get_harness_registry() -> dict[str, Any]:
+        return {
+            "plugins": registry.snapshot(),
+            "tools": [
+                {
+                    "name": t.name,
+                    "description": t.description,
+                    "required_permission": t.required_permission,
+                    "risk_level": t.risk_level,
+                    "requires_hitl": t.requires_hitl,
+                }
+                for t in registry.list_tools()
+            ],
+        }
+
+    # ---------- 模型渠道 CRUD & 一键测通 ----------
+    @router.get("/providers")
+    async def list_providers(request: Request) -> list[dict[str, Any]]:
+        _, _, root_tid, _, _ = _extract_identity(request)
+        return [p.to_public() for p in _visible_providers(root_tid)]
+
+    @router.post("/providers", status_code=status.HTTP_201_CREATED)
+    async def create_provider(body: ProviderCreateRequest, request: Request) -> dict[str, Any]:
+        _, _, root_tid, _, _ = _extract_identity(request)
+        try:
+            validate_outbound_url(body.base_url)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if body.is_default:
+            for existing in _visible_providers(root_tid):
+                existing.is_default = False
+
+        enc_key = encrypt_field(body.api_key.strip(), _enc_key()) if body.api_key.strip() else None
+        rec = ProviderRecord(
+            id=str(uuid.uuid4()),
+            root_tenant_id=root_tid,
+            name=body.name.strip(),
+            provider_type=body.provider_type.strip() or "openai_compat",
+            base_url=body.base_url.strip().rstrip("/"),
+            model_name=body.model_name.strip(),
+            api_key_enc=enc_key,
+            context_window=body.context_window,
+            timeout_sec=body.timeout_sec,
+            is_default=body.is_default or not _visible_providers(root_tid),
+        )
+        providers[rec.id] = rec
+        return rec.to_public()
+
+    @router.delete("/providers/{provider_id}")
+    async def delete_provider(provider_id: str, request: Request) -> dict[str, Any]:
+        _, _, root_tid, _, _ = _extract_identity(request)
+        rec = providers.get(provider_id)
+        if rec is None or (rec.root_tenant_id is not None and rec.root_tenant_id != root_tid):
+            raise HTTPException(status_code=404, detail="模型渠道不存在")
+        providers.pop(provider_id, None)
+        return {"deleted": True, "id": provider_id}
+
+    @router.post("/providers/{provider_id}/test")
+    async def test_provider(provider_id: str, request: Request) -> dict[str, Any]:
+        _, _, root_tid, _, _ = _extract_identity(request)
+        rec = providers.get(provider_id)
+        if rec is None or (rec.root_tenant_id is not None and rec.root_tenant_id != root_tid):
+            raise HTTPException(status_code=404, detail="模型渠道不存在")
+        api_key = decrypt_field(rec.api_key_enc, _enc_key()) if rec.api_key_enc else ""
+        url = f"{rec.base_url.rstrip('/')}/chat/completions"
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        t0 = time.perf_counter()
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                resp = await client.post(
+                    url,
+                    headers=headers,
+                    json={
+                        "model": rec.model_name,
+                        "messages": [{"role": "user", "content": "ping"}],
+                        "max_tokens": 8,
+                    },
+                )
+            latency_ms = round((time.perf_counter() - t0) * 1000, 1)
+            if resp.status_code >= 400:
+                return {"ok": False, "status": resp.status_code, "latency_ms": latency_ms, "detail": resp.text[:300]}
+            return {"ok": True, "status": resp.status_code, "latency_ms": latency_ms, "model": rec.model_name}
+        except Exception as exc:
+            return {"ok": False, "status": 0, "latency_ms": round((time.perf_counter() - t0) * 1000, 1), "detail": str(exc)}
+
+    # ---------- 知识库文档 CRUD ----------
+    @router.get("/rag/documents")
+    async def list_rag_documents(request: Request) -> list[dict[str, Any]]:
+        _, _, root_tid, _, _ = _extract_identity(request)
+        return retriever.list_documents(root_tid)
+
+    @router.post("/rag/documents", status_code=status.HTTP_201_CREATED)
+    async def create_rag_document(body: RagDocCreateRequest, request: Request) -> dict[str, Any]:
+        _, tid, root_tid, _, _ = _extract_identity(request)
+        doc_id = str(uuid.uuid4())
+        count = retriever.add_document(
+            doc_id=doc_id,
+            root_tenant_id=root_tid,
+            tenant_id=tid,
+            title=body.title.strip(),
+            content=body.content,
+            allowed_dept_ids=body.allowed_dept_ids,
+            allowed_roles=body.allowed_roles,
+            metadata={"category": body.category},
+        )
+        return {"doc_id": doc_id, "title": body.title.strip(), "chunk_count": count}
+
+    @router.delete("/rag/documents/{doc_id}")
+    async def delete_rag_document(doc_id: str, request: Request) -> dict[str, Any]:
+        _, _, root_tid, _, _ = _extract_identity(request)
+        removed = retriever.delete_document(doc_id, root_tid)
+        if removed == 0:
+            raise HTTPException(status_code=404, detail="知识库文档不存在")
+        return {"deleted": True, "doc_id": doc_id, "removed_chunks": removed}
+
+    # ---------- 会话与 12 步 SSE 流式对话 ----------
+    @router.get("/sessions")
+    async def list_sessions(request: Request) -> list[dict[str, Any]]:
+        uid, _, root_tid, _, _ = _extract_identity(request)
+        rows = [
+            s for s in sessions.values() if s.root_tenant_id == root_tid and s.user_id == uid
+        ]
+        rows.sort(key=lambda s: s.updated_at, reverse=True)
+        return [
+            {
+                "id": s.id,
+                "title": s.title,
+                "provider_id": s.provider_id,
+                "enable_rag": s.enable_rag,
+                "enabled_tools": s.enabled_tools,
+                "total_tokens": s.total_tokens,
+                "updated_at": s.updated_at,
+            }
+            for s in rows
+        ]
+
+    @router.post("/sessions", status_code=status.HTTP_201_CREATED)
+    async def create_session(body: SessionCreateRequest, request: Request) -> dict[str, Any]:
+        uid, tid, root_tid, _, _ = _extract_identity(request)
+        sid = str(uuid.uuid4())
+        rec = SessionRecord(
+            id=sid,
+            tenant_id=tid,
+            root_tenant_id=root_tid,
+            user_id=uid,
+            title=body.title.strip() or "新对话",
+            provider_id=body.provider_id,
+            enable_rag=body.enable_rag,
+            enabled_tools=list(body.enabled_tools),
+        )
+        sessions[sid] = rec
+        return {"id": rec.id, "title": rec.title, "enable_rag": rec.enable_rag, "enabled_tools": rec.enabled_tools}
+
+    @router.get("/sessions/{session_id}/events")
+    async def get_session_events(session_id: str, request: Request) -> list[dict[str, Any]]:
+        uid, _, root_tid, _, _ = _extract_identity(request)
+        sess = sessions.get(session_id)
+        if sess is None or sess.root_tenant_id != root_tid or sess.user_id != uid:
+            raise HTTPException(status_code=404, detail="会话不存在")
+        events = await ledger.list_events(session_id=session_id, root_tenant_id=root_tid)
+        return [
+            {
+                "seq": e.seq,
+                "event_type": e.event_type.value,
+                "payload": e.payload,
+                "tokens": e.tokens,
+                "trace_id": e.trace_id,
+                "created_at": e.created_at.isoformat(),
+            }
+            for e in events
+        ]
+
+    @router.post("/sessions/{session_id}/chat")
+    async def chat_stream(session_id: str, body: ChatRequest, request: Request) -> StreamingResponse:
+        uid, tid, root_tid, bearer, trace_id = _extract_identity(request)
+        sess = sessions.get(session_id)
+        if sess is None or sess.root_tenant_id != root_tid or sess.user_id != uid:
+            raise HTTPException(status_code=404, detail="会话不存在")
+
+        prov = _resolve_provider(root_tid, body.provider_id or sess.provider_id)
+        if prov is None:
+            raise HTTPException(
+                status_code=400,
+                detail="尚未配置可用的模型渠道，请先在「模型渠道」中添加 DeepSeek / 通义千问 / Ollama 等接口。",
+            )
+
+        api_key = decrypt_field(prov.api_key_enc, _enc_key()) if prov.api_key_enc else ""
+        endpoint = ModelEndpoint(
+            provider_id=prov.id,
+            provider_type=prov.provider_type,
+            base_url=prov.base_url,
+            model_name=prov.model_name,
+            api_key=api_key,
+            context_window=prov.context_window,
+            timeout_seconds=prov.timeout_sec,
+        )
+
+        # 从 Append-Only 账本恢复最近的文本对话上下文
+        history_events = await ledger.list_events(session_id=session_id, root_tenant_id=root_tid, limit=40)
+        history_msgs: list[dict[str, Any]] = []
+        for ev in history_events:
+            if ev.event_type.value == "USER_MESSAGE" and ev.payload.get("content"):
+                history_msgs.append({"role": "user", "content": str(ev.payload["content"])})
+            elif ev.event_type.value == "ASSISTANT_MESSAGE" and ev.payload.get("content"):
+                history_msgs.append({"role": "assistant", "content": str(ev.payload["content"])})
+
+        ctx = ToolExecContext(
+            user_id=uid,
+            tenant_id=tid,
+            root_tenant_id=root_tid,
+            session_id=session_id,
+            trace_id=trace_id,
+            bearer_token=bearer,
+            permissions=frozenset({"*"}),
+        )
+        enabled_tools = body.enabled_tools if body.enabled_tools is not None else sess.enabled_tools
+        state = RunState(
+            session_id=session_id,
+            agent_id="tian-copilot",
+            user_input=body.message,
+            ctx=ctx,
+            endpoint=endpoint,
+            enable_rag=body.enable_rag if body.enable_rag is not None else sess.enable_rag,
+            enabled_tools=set(enabled_tools) if enabled_tools is not None else None,
+            max_steps=body.max_steps,
+            messages=history_msgs,
+        )
+
+        async def _sse_gen():
+            try:
+                async for ev in pipeline.run(state):
+                    yield f"event: {ev.type}\ndata: {json.dumps(ev.data, ensure_ascii=False)}\n\n"
+                sess.total_tokens += state.total_tokens
+                sess.updated_at = time.time()
+            except Exception as exc:
+                yield f"event: error\ndata: {json.dumps({'message': str(exc)}, ensure_ascii=False)}\n\n"
+
+        return StreamingResponse(
+            _sse_gen(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    # ---------- 审计记录 ----------
+    @router.get("/audit")
+    async def list_audit_records(request: Request) -> list[dict[str, Any]]:
+        _, _, root_tid, _, _ = _extract_identity(request)
+        return [
+            {
+                "session_id": r.session_id,
+                "trace_id": r.trace_id,
+                "user_id": r.user_id,
+                "steps": r.steps,
+                "total_tokens": r.total_tokens,
+                "tools_used": r.tools_used,
+                "halted_reason": r.halted_reason,
+                "hitl_ticket_id": r.hitl_ticket_id,
+            }
+            for r in reversed(audit_hook.records[-100:])
+            if r.root_tenant_id == root_tid
+        ]
+
+    return router, registry

@@ -252,6 +252,16 @@ def create_ai_app(*, broker: EventBroker | None = None, valkey_url: str | None =
 
     attach_kernel_probes(app, service_name="ai-service", readiness_checks={"ai_gateway": _ready})
 
+    # 挂载新一代分层 Tian Agent Harness 路由（与现有接口 100% 向后兼容）
+    from ai_service.api.harness_router import build_harness_router
+
+    harness_router, harness_registry = build_harness_router(
+        hitl_tickets=hitl_tickets,
+        persist_ticket_fn=_persist_ticket,
+    )
+    app.state.harness_registry = harness_registry
+    app.include_router(harness_router)
+
     @app.get("/api/v1/ai/manifest")
     async def get_manifest() -> dict[str, Any]:
         return AI_PLUGIN_MANIFEST.model_dump(mode="json")

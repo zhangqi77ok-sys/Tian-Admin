@@ -126,3 +126,31 @@ class ScopedInMemoryRetriever:
             )
             for score, ch in scored[:top_k]
         ]
+
+    def list_documents(self, root_tenant_id: str) -> list[dict[str, Any]]:
+        """列出当前集团可见的知识库文档摘要（严防跨租户查看）。"""
+        grouped: dict[str, dict[str, Any]] = {}
+        for ch in self._chunks:
+            if ch.root_tenant_id != root_tenant_id:
+                continue
+            entry = grouped.get(ch.doc_id)
+            if entry is None:
+                grouped[ch.doc_id] = {
+                    "doc_id": ch.doc_id,
+                    "title": ch.title,
+                    "category": str(ch.metadata.get("category") or "GENERAL"),
+                    "chunk_count": 1,
+                    "allowed_dept_ids": sorted(ch.allowed_dept_ids),
+                    "allowed_roles": sorted(ch.allowed_roles),
+                }
+            else:
+                entry["chunk_count"] += 1
+        return list(grouped.values())
+
+    def delete_document(self, doc_id: str, root_tenant_id: str) -> int:
+        """删除指定文档的所有切片（仅允许删除本集团文档）。"""
+        before = len(self._chunks)
+        self._chunks = [
+            ch for ch in self._chunks if not (ch.doc_id == doc_id and ch.root_tenant_id == root_tenant_id)
+        ]
+        return before - len(self._chunks)

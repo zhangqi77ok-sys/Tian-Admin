@@ -237,3 +237,68 @@ async def test_pipeline_hitl_pause_and_loop_circuit_breaker() -> None:
     events_loop = [ev async for ev in AgentPipeline(registry=reg_loop, ledger=InMemorySessionLedger()).run(st_loop)]
     assert st_loop.halted_reason == "LOOP_DETECTED"
     assert any(e.type == "error" and e.data.get("code") == "LOOP_DETECTED" for e in events_loop)
+
+
+@pytest.mark.asyncio
+async def test_harness_fastapi_router_providers_rag_and_sessions() -> None:
+    from httpx import ASGITransport, AsyncClient
+    from ai_service.main import create_ai_app
+
+    app = create_ai_app(valkey_url="")
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        # 1. Registry introspection
+        reg_res = await client.get("/api/v1/ai/harness/registry")
+        assert reg_res.status_code == 200
+        plugins = reg_res.json()["plugins"]
+        assert "iot.list_devices" in plugins["tools"]
+        assert "openai_compat" in plugins["models"]
+
+        # 2. SSRF rejected on provider create
+        bad = await client.post(
+            "/api/v1/ai/providers",
+            json={"name": "evil", "base_url": "http://169.254.169.254/v1", "model_name": "m"},
+        )
+        assert bad.status_code == 400
+
+        # 3. Provider key encrypted and masked on read
+        good = await client.post(
+            "/api/v1/ai/providers",
+            json={
+                "name": "DeepSeek",
+                "base_url": "https://api.deepseek.com/v1",
+                "model_name": "deepseek-chat",
+                "api_key": "sk-1234567890abcdef",
+            },
+        )
+        assert good.status_code == 201
+        body = good.json()
+        assert body["has_api_key"] is True
+        assert body["api_key_masked"] == "sk-****cdef"
+        assert "1234567890" not in str(body)
+
+        # 4. RAG doc CRUD isolated by X-Tenant-Id
+        doc_res = await client.post(
+            "/api/v1/ai/rag/documents",
+            headers={"X-Tenant-Id": "tenant-a"},
+            json={"title": "动火规范", "content": "第一段内容。\n\n第二段内容。"},
+        )
+        assert doc_res.status_code == 201
+        assert doc_res.json()["chunk_count"] == 2
+        doc_id = doc_res.json()["doc_id"]
+
+        list_a = await client.get("/api/v1/ai/rag/documents", headers={"X-Tenant-Id": "tenant-a"})
+        list_b = await client.get("/api/v1/ai/rag/documents", headers={"X-Tenant-Id": "tenant-b"})
+        assert len(list_a.json()) == 1
+        assert len(list_b.json()) == 0
+
+        del_b = await client.delete(f"/api/v1/ai/rag/documents/{doc_id}", headers={"X-Tenant-Id": "tenant-b"})
+        assert del_b.status_code == 404
+        del_a = await client.delete(f"/api/v1/ai/rag/documents/{doc_id}", headers={"X-Tenant-Id": "tenant-a"})
+        assert del_a.status_code == 200
+
+        # 5. Session creation & listing
+        s_res = await client.post("/api/v1/ai/sessions", headers={"X-Tenant-Id": "tenant-a"}, json={"title": "测试会话"})
+        assert s_res.status_code == 201
+        s_list = await client.get("/api/v1/ai/sessions", headers={"X-Tenant-Id": "tenant-a"})
+        assert len(s_list.json()) == 1
+

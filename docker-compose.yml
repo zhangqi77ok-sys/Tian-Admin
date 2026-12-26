@@ -251,6 +251,8 @@ services:
     environment:
       VALKEY_URL: redis://valkey:6379/0
       NATS_URL: nats://nats:4222
+      IAM_SERVICE_URL: http://iam-service:8001
+      IOT_SERVICE_URL: http://iot-service:8002
       SERVICE_AUTH_REQUIRED: ${SERVICE_AUTH_REQUIRED:-true}
       JWT_SECRET: ${JWT_SECRET:-dev-iam-jwt-secret-change-in-production-32bytes}
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:-dev-internal-context-hmac-secret-32bytes}
