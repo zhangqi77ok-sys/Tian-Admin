@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -42,9 +43,14 @@ class AgentPipeline:
 
     async def run(self, state: RunState) -> AsyncIterator[PipelineEvent]:
         """执行完整 12 步管道并通过异步生成器实时推送流式事件。"""
-        # ① 前置 Hook（配额预扣、输入长度检查、限流等）
+        run_deadline = time.monotonic() + max(5.0, float(state.wall_timeout_seconds))
+
+        # ① 前置 Hook（配额预扣、输入长度检查、限流等；异常隔离，记录至 extras）
         for hook in self.registry.list_hooks():
-            await hook.on_before_run(state)
+            try:
+                await asyncio.wait_for(hook.on_before_run(state), timeout=5.0)
+            except Exception as exc:
+                state.extras.setdefault("hook_errors", []).append(f"before:{hook.id}:{exc}")
 
         # ② 将用户输入追加至 Append-Only 事件账本
         await self.ledger.append(
@@ -82,8 +88,15 @@ class AgentPipeline:
         openai_tools = self.registry.export_openai_tools(state.enabled_tools)
         assistant_texts: list[str] = []
 
-        # 主循环：受 max_steps / token_budget / 死循环签名三重保护
+        # 主循环：受 max_steps / token_budget / wall_timeout / 死循环签名四重保护
         while state.step < state.max_steps:
+            if time.monotonic() >= run_deadline:
+                state.halted_reason = "WALL_TIMEOUT_EXCEEDED"
+                yield PipelineEvent(
+                    type="error",
+                    data={"code": "WALL_TIMEOUT_EXCEEDED", "message": "已达到单次执行总超时上限"},
+                )
+                break
             state.step += 1
 
             # ④ 上下文压缩与预算检查
@@ -180,7 +193,10 @@ class AgentPipeline:
             )
 
         for hook in self.registry.list_hooks():
-            await hook.on_after_run(state)
+            try:
+                await asyncio.wait_for(hook.on_after_run(state), timeout=5.0)
+            except Exception as exc:
+                state.extras.setdefault("hook_errors", []).append(f"after:{hook.id}:{exc}")
 
         yield PipelineEvent(
             type="done",
@@ -198,9 +214,14 @@ class AgentPipeline:
         )
 
     async def _build_context_messages(self, state: RunState) -> list[dict[str, Any]]:
+        """并发/顺序组装上下文片段，对单个 Provider 施加强超时与故障隔离，避免 RAG 抖动拖垮对话。"""
         msgs: list[dict[str, Any]] = []
         for provider in self.registry.list_contexts_sorted():
-            frag = await provider.provide(state)
+            try:
+                frag = await asyncio.wait_for(provider.provide(state), timeout=5.0)
+            except Exception as exc:
+                state.extras.setdefault("context_errors", []).append(f"{provider.id}:{exc}")
+                continue
             if frag is not None and frag.content.strip():
                 msgs.append({"role": frag.role, "content": frag.content.strip()})
         return msgs
@@ -304,22 +325,28 @@ class AgentPipeline:
         if not runnable:
             return False, emitted
 
-        # ⑧ 多个只读工具并发执行（单工具硬超时隔离，互不连坐）
+        # ⑧ 多个只读工具并发执行（并发度信号量 + 单工具硬超时隔离，互不连坐）
+        sem = asyncio.Semaphore(max(1, int(state.max_tool_concurrency)))
+
         async def _exec_one(tc: WireToolCall, tool: Any, args: dict[str, Any]) -> tuple[WireToolCall, Any, dict[str, Any], dict[str, Any], str]:
-            try:
-                raw = await asyncio.wait_for(tool.execute(args, state.ctx), timeout=tool.timeout_seconds)
-                return tc, tool, args, raw, "COMPLETED"
-            except TimeoutError:
-                return tc, tool, args, {"error": f"工具执行超时 ({tool.timeout_seconds}s)"}, "TIMEOUT"
-            except Exception as exc:
-                return tc, tool, args, {"error": f"工具执行异常: {exc}"}, "ERROR"
+            async with sem:
+                try:
+                    raw = await asyncio.wait_for(tool.execute(args, state.ctx), timeout=tool.timeout_seconds)
+                    return tc, tool, args, raw, "COMPLETED"
+                except TimeoutError:
+                    return tc, tool, args, {"error": f"工具执行超时 ({tool.timeout_seconds}s)"}, "TIMEOUT"
+                except Exception as exc:
+                    return tc, tool, args, {"error": f"工具执行异常: {exc}"}, "ERROR"
 
         results = await asyncio.gather(*(_exec_one(tc, tool, args) for tc, tool, args in runnable))
 
         # ⑨ 结果清洗脱敏防注入 → ⑩ 账本回写 & 模型回填
         for tc, tool, args, raw, exec_status in results:
             for hook in self.registry.list_hooks():
-                raw = await hook.on_after_tool(tool.name, args, raw, state)
+                try:
+                    raw = await asyncio.wait_for(hook.on_after_tool(tool.name, args, raw, state), timeout=3.0)
+                except Exception as exc:
+                    state.extras.setdefault("hook_errors", []).append(f"after_tool:{hook.id}:{exc}")
             masked, wrapped_for_llm = sanitize_tool_output(tool.name, raw)
             await self.ledger.append(
                 session_id=state.session_id,

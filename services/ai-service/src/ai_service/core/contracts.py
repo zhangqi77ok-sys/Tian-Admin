@@ -30,6 +30,9 @@ class EventType(StrEnum):
     COMPACTION = "COMPACTION"
     HITL_PAUSED = "HITL_PAUSED"
     HITL_RESOLVED = "HITL_RESOLVED"
+    SUBAGENT_START = "SUBAGENT_START"
+    SUBAGENT_END = "SUBAGENT_END"
+    ORCHESTRATION_DECISION = "ORCHESTRATION_DECISION"
     ERROR = "ERROR"
 
 
@@ -62,7 +65,7 @@ class WireToolCall:
 class WireChunk:
     """统一流式输出片段，屏蔽不同模型厂商 SDK 差异。"""
 
-    kind: str  # "text_delta" | "tool_call" | "usage" | "finish"
+    kind: str  # "text_delta" | "reasoning_delta" | "tool_call" | "usage" | "finish"
     text: str = ""
     tool_call: WireToolCall | None = None
     prompt_tokens: int = 0
@@ -90,6 +93,38 @@ class RagSnippet:
     content: str
     score: float
     metadata: dict[str, Any] = field(default_factory=dict)
+    score_breakdown: dict[str, float] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class AgentSpec:
+    """子 Agent 规格定义（预置专职 Agent 或主 Agent 动态创建的临时 Agent）。"""
+
+    id: str
+    name: str
+    role: str
+    system_prompt: str
+    allowed_tools: frozenset[str] = field(default_factory=frozenset)
+    max_steps: int = 4
+    token_budget: int = 6_000
+    timeout_seconds: float = 45.0
+    is_dynamic: bool = False
+
+
+@dataclass(frozen=True)
+class SubAgentResult:
+    """子 Agent 执行完成后回传给主 Agent 的结构化摘要。"""
+
+    agent_id: str
+    agent_name: str
+    task: str
+    status: str  # "COMPLETED" | "ERROR" | "TIMEOUT" | "BUDGET_EXCEEDED"
+    summary: str
+    tokens_used: int = 0
+    steps_used: int = 0
+    citations: list[dict[str, Any]] = field(default_factory=list)
+    is_dynamic: bool = False
+    error: str = ""
 
 
 @dataclass(frozen=True)
@@ -157,6 +192,10 @@ class RunState:
     images: list[str] = field(default_factory=list)
     max_steps: int = 6
     token_budget: int = 16_000
+    wall_timeout_seconds: float = 180.0
+    max_tool_concurrency: int = 4
+    agent_depth: int = 0
+    max_agent_depth: int = 2
     step: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0

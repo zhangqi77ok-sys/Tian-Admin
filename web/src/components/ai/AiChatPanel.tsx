@@ -49,12 +49,23 @@ interface ToolStep {
   error?: string;
 }
 
+interface OrchestrationStep {
+  id: string;
+  kind: 'decision' | 'subagent';
+  round: number;
+  label: string;
+  status: string;
+  isDynamic?: boolean;
+  detail?: string;
+}
+
 interface ChatBubble {
   id: string;
   role: 'user' | 'assistant' | 'hitl';
   content: string;
   thinking?: string;
   toolSteps?: ToolStep[];
+  orchestrationSteps?: OrchestrationStep[];
   images?: string[];
   meta?: string;
   status?: string;
@@ -91,6 +102,8 @@ export const AiChatPanel: React.FC = () => {
   const [enableRag, setEnableRag] = useState(true);
   // 默认关闭长思考链，让 Qwen3.5 等推理模型在 T4 上秒级响应
   const [enableThinking, setEnableThinking] = useState(false);
+  // 主从多智能体编排模式：主 Agent 分析拆解 → 委派/动态新建子 Agent → 评估继续或收尾
+  const [multiAgentMode, setMultiAgentMode] = useState(false);
   const [pendingImages, setPendingImages] = useState<string[]>([]);
   const [messages, setMessages] = useState<ChatBubble[]>([]);
   const [input, setInput] = useState('');
@@ -240,17 +253,32 @@ export const AiChatPanel: React.FC = () => {
       if (ctx.accessToken) headers.Authorization = `Bearer ${ctx.accessToken}`;
       if (ctx.tenantId) headers['X-Tenant-Id'] = ctx.tenantId;
 
-      const resp = await window.fetch(`/ai-api/api/v1/ai/sessions/${sid}/chat`, {
+      const endpoint = multiAgentMode
+        ? '/ai-api/api/v1/ai/orchestrate'
+        : `/ai-api/api/v1/ai/sessions/${sid}/chat`;
+      const payload = multiAgentMode
+        ? {
+            session_id: sid,
+            message: text || '请分析并协调子任务完成当前请求',
+            provider_id: providerId || null,
+            enable_thinking: enableThinking,
+            enabled_tools: selectedTools,
+            max_rounds: 3,
+            max_parallel_subagents: 3,
+          }
+        : {
+            message: text || '请描述并分析这张图片',
+            provider_id: providerId || null,
+            enable_rag: enableRag,
+            enable_thinking: enableThinking,
+            enabled_tools: selectedTools,
+            images: imagesToSend,
+          };
+
+      const resp = await window.fetch(endpoint, {
         method: 'POST',
         headers,
-        body: JSON.stringify({
-          message: text || '请描述并分析这张图片',
-          provider_id: providerId || null,
-          enable_rag: enableRag,
-          enable_thinking: enableThinking,
-          enabled_tools: selectedTools,
-          images: imagesToSend,
-        }),
+        body: JSON.stringify(payload),
       });
       if (!resp.ok || !resp.body) {
         const errText = await resp.text();
@@ -334,15 +362,84 @@ export const AiChatPanel: React.FC = () => {
                     status: 'PENDING',
                   },
                 ]);
+              } else if (currentEvent === 'orchestration_decision') {
+                const round = Number(data.round || 1);
+                const action = String(data.action || 'finish');
+                const thought = String(data.thought || '');
+                setMessages((prev) =>
+                  prev.map((m) =>
+                    m.id === assistantId
+                      ? {
+                          ...m,
+                          orchestrationSteps: [
+                            ...(m.orchestrationSteps || []),
+                            {
+                              id: `dec-${round}-${Date.now()}`,
+                              kind: 'decision',
+                              round,
+                              label: action === 'delegate' ? `第 ${round} 轮 · 主 Agent 拆解并委派` : `第 ${round} 轮 · 主 Agent 评估收尾`,
+                              status: action === 'delegate' ? 'RUNNING' : 'COMPLETED',
+                              detail: thought,
+                            },
+                          ],
+                        }
+                      : m
+                  )
+                );
+              } else if (currentEvent === 'subagent_start') {
+                const round = Number(data.round || 1);
+                const aid = String(data.agent_id || '');
+                const aname = String(data.agent_name || aid);
+                const isDyn = Boolean(data.is_dynamic);
+                setMessages((prev) =>
+                  prev.map((m) =>
+                    m.id === assistantId
+                      ? {
+                          ...m,
+                          orchestrationSteps: [
+                            ...(m.orchestrationSteps || []),
+                            {
+                              id: `sub-${round}-${aid}`,
+                              kind: 'subagent',
+                              round,
+                              label: aname,
+                              status: 'RUNNING',
+                              isDynamic: isDyn,
+                              detail: String(data.task || ''),
+                            },
+                          ],
+                        }
+                      : m
+                  )
+                );
+              } else if (currentEvent === 'subagent_done') {
+                const round = Number(data.round || 1);
+                const aid = String(data.agent_id || '');
+                const st = String(data.status || 'COMPLETED');
+                setMessages((prev) =>
+                  prev.map((m) => {
+                    if (m.id !== assistantId) return m;
+                    const list = [...(m.orchestrationSteps || [])];
+                    const idx = list.findIndex((s) => s.id === `sub-${round}-${aid}`);
+                    const preview = String(data.summary_preview || data.error || '');
+                    if (idx >= 0) {
+                      list[idx] = { ...list[idx], status: st, detail: preview || list[idx].detail };
+                    }
+                    return { ...m, orchestrationSteps: list };
+                  })
+                );
               } else if (currentEvent === 'done') {
                 const cites = (data.citations as ChatBubble['citations']) || [];
+                const isMulti = data.mode === 'multi_agent_orchestration';
                 setMessages((prev) =>
                   prev.map((m) =>
                     m.id === assistantId
                       ? {
                           ...m,
                           citations: cites,
-                          meta: `执行 ${String(data.steps || 1)} 步 · 消耗 ${String(data.total_tokens || 0)} Token`,
+                          meta: isMulti
+                            ? `编排完成 · 子 Agent ${String(data.subagent_count || 0)} 个（新建 ${String(data.spawned_count || 0)}）· 消耗 ${String(data.total_tokens || 0)} Token`
+                            : `执行 ${String(data.steps || 1)} 步 · 消耗 ${String(data.total_tokens || 0)} Token`,
                         }
                       : m
                   )
@@ -445,6 +542,20 @@ export const AiChatPanel: React.FC = () => {
           >
             {enableThinking ? <Brain className="h-3 w-3" /> : <Zap className="h-3 w-3" />}
             {enableThinking ? '深度思考' : '快速模式'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMultiAgentMode((v) => !v)}
+            className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium transition ${
+              multiAgentMode
+                ? 'border-purple-500 bg-purple-50 text-purple-700'
+                : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+            }`}
+            title="开启后由主 Agent 分析任务，委派或动态新建子 Agent 并行执行，再汇总评估是否继续"
+          >
+            <Bot className="h-3 w-3" />
+            {multiAgentMode ? '主从编排：开' : '单 Agent'}
           </button>
 
           <label className="inline-flex cursor-pointer items-center gap-1 rounded border border-slate-200 px-2 py-1 text-[11px] text-slate-700">
@@ -550,6 +661,34 @@ export const AiChatPanel: React.FC = () => {
                             className="h-20 w-20 rounded-md border border-white/30 object-cover"
                           />
                         ))}
+                      </div>
+                    )}
+
+                    {/* 主从编排轨迹（主 Agent 决策 + 委派/新建子 Agent 状态） */}
+                    {m.role === 'assistant' && m.orchestrationSteps && m.orchestrationSteps.length > 0 && (
+                      <div className="mb-2 space-y-1 rounded-lg border border-purple-200 bg-purple-50/50 p-2 text-[11px]">
+                        {m.orchestrationSteps.map((st) => {
+                          const tag = STATUS_ZH[st.status] || { label: st.status, tone: 'default' as const };
+                          return (
+                            <div key={st.id} className="rounded bg-white px-2 py-1.5 shadow-sm">
+                              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                <span className="font-medium text-slate-800">
+                                  {st.kind === 'decision' ? '主控 · ' : '子 Agent · '}
+                                  {st.label}
+                                  {st.isDynamic && (
+                                    <span className="ml-1 rounded bg-purple-100 px-1 py-0.5 text-[10px] text-purple-700">
+                                      动态新建
+                                    </span>
+                                  )}
+                                </span>
+                                <StatusTag tone={tag.tone}>{tag.label}</StatusTag>
+                              </div>
+                              {st.detail && (
+                                <div className="mt-1 line-clamp-2 text-[10px] text-slate-500">{st.detail}</div>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
 

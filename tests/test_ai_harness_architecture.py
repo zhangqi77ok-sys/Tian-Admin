@@ -372,6 +372,18 @@ async def test_harness_fastapi_router_providers_rag_and_sessions() -> None:
         assert ok_mcp.json()["has_auth"] is True
         assert "secret-token" not in str(ok_mcp.json())
 
+        # 10. Hybrid RAG search endpoint + Agents registry endpoint
+        sr = await client.post(
+            "/api/v1/ai/rag/search",
+            json={"query": "安全", "top_k": 3, "mode": "hybrid", "use_rerank": True},
+        )
+        assert sr.status_code == 200
+        assert "hits" in sr.json() and "elapsed_ms" in sr.json()
+
+        ag = await client.get("/api/v1/ai/agents")
+        assert ag.status_code == 200
+        assert len(ag.json()) >= 3
+
 
 @pytest.mark.asyncio
 async def test_document_parser_magic_bytes_and_strategies() -> None:
@@ -390,4 +402,205 @@ async def test_document_parser_magic_bytes_and_strategies() -> None:
     assert pdf_doc.detected_format == "pdf"
     assert pdf_doc.image_count == 1
     assert len(pdf_doc.warnings) >= 1
+
+
+@pytest.mark.asyncio
+async def test_multi_agent_orchestrator_delegate_spawn_and_least_privilege() -> None:
+    """主 Agent 委派预置子 Agent + 动态新建子 Agent，验证工具最小权限天花板与多轮收尾。"""
+    import json
+
+    from ai_service.core.contracts import AgentSpec
+    from ai_service.core.orchestrator import MultiAgentOrchestrator
+
+    class SafeReadTool:
+        name = "iot.read_safe"
+        description = "只读查询设备"
+        input_schema = {"type": "object", "properties": {}}
+        required_permission = "iot:read"
+        risk_level = "LOW"
+        requires_hitl = False
+        timeout_seconds = 5.0
+
+        async def execute(self, args: dict[str, Any], ctx: ToolExecContext) -> dict[str, Any]:
+            return {"devices": 3}
+
+    class ForbiddenTool:
+        name = "system.nuke"
+        description = "危险工具"
+        input_schema = {"type": "object", "properties": {}}
+        required_permission = "sys:admin"
+        risk_level = "CRITICAL"
+        requires_hitl = True
+        timeout_seconds = 5.0
+
+        async def execute(self, args: dict[str, Any], ctx: ToolExecContext) -> dict[str, Any]:
+            return {"boom": True}
+
+    lead_round_1 = json.dumps(
+        {
+            "action": "delegate",
+            "thought": "先让运维专员查设备，再新建一个临时报告专员整理摘要",
+            "tasks": [
+                {"agent_id": "iot-ops", "task": "查询在线设备数"},
+                {
+                    "agent_id": "temp-writer",
+                    "task": "整理巡检摘要",
+                    "spawn": {
+                        "name": "临时巡检报告员",
+                        "role": "汇总结论",
+                        "system_prompt": "汇总设备巡检数据",
+                        # 尝试申请未授权工具 system.nuke，必须被父级天花板剥离！
+                        "allowed_tools": ["iot.read_safe", "system.nuke"],
+                    },
+                },
+            ],
+        },
+        ensure_ascii=False,
+    )
+    lead_round_2 = json.dumps(
+        {
+            "action": "finish",
+            "thought": "两个子任务已完成，可以综合收尾",
+            "final_answer": "综合结论：当前共有 3 台设备在线，巡检摘要已生成。",
+        },
+        ensure_ascii=False,
+    )
+
+    wire = ScriptedWireAdapter(
+        turns=[
+            [WireChunk(kind="text_delta", text=lead_round_1)],
+            [WireChunk(kind="text_delta", text="子任务结论：在线设备 3 台")],
+            [WireChunk(kind="text_delta", text="子任务结论：已整理巡检要点")],
+            [WireChunk(kind="text_delta", text=lead_round_2)],
+        ]
+    )
+    reg = HarnessRegistry()
+    reg.register_model(wire).register_tool(SafeReadTool()).register_tool(ForbiddenTool())
+    ledger = InMemorySessionLedger()
+    pipeline = AgentPipeline(registry=reg, ledger=ledger)
+
+    orch = MultiAgentOrchestrator(
+        registry=reg,
+        ledger=ledger,
+        pipeline=pipeline,
+        specs={
+            "iot-ops": AgentSpec(
+                id="iot-ops",
+                name="IoT 运维专员",
+                role="设备查询",
+                system_prompt="你是运维专员",
+                allowed_tools=frozenset({"iot.read_safe"}),
+            )
+        },
+        max_rounds=3,
+    )
+
+    events = [
+        ev
+        async for ev in orch.run(
+            user_input="帮我查一下在线设备并输出巡检摘要",
+            ctx=_make_ctx(permissions=frozenset({"iot:read"})),
+            endpoint=_endpoint(),
+            session_id="orch-s1",
+            parent_enabled_tools={"iot.read_safe"},
+        )
+    ]
+
+    ev_types = [e.type for e in events]
+    assert "orchestration_decision" in ev_types
+    assert ev_types.count("subagent_start") == 2
+    assert ev_types.count("subagent_done") == 2
+    assert "token" in ev_types
+    assert "done" in ev_types
+
+    # 验证动态创建的子 Agent 未能获取越权工具 system.nuke
+    spawn_ev = next(e for e in events if e.type == "subagent_start" and e.data["is_dynamic"] is True)
+    assert "system.nuke" not in spawn_ev.data["allowed_tools"]
+    assert "iot.read_safe" in spawn_ev.data["allowed_tools"]
+
+    done_ev = next(e for e in events if e.type == "done")
+    assert done_ev.data["subagent_count"] == 2
+    assert done_ev.data["spawned_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_hybrid_rag_bm25_rrf_rerank_and_tenant_isolation() -> None:
+    """验证中文混合分词 + Okapi BM25 + RRF 融合 + 重排分数拆解 + 租户强隔离。"""
+    store = ScopedInMemoryRetriever()
+    store.add_document(
+        doc_id="d-fire",
+        root_tenant_id="group-a",
+        tenant_id="group-a",
+        title="消防喷淋系统维保规范",
+        content="消防水泵每周启动测试一次，喷淋管道压力表需维持在 0.8MPa 以上，发现渗漏立即报修。",
+        tags=["消防", "维保"],
+    )
+    store.add_document(
+        doc_id="d-vpn",
+        root_tenant_id="group-a",
+        tenant_id="group-a",
+        title="办公网络 VPN 接入指南",
+        content="远程办公请先安装企业客户端并开启双因素认证，密码每 90 天更换一次。",
+        tags=["网络", "VPN"],
+    )
+    store.add_document(
+        doc_id="d-other",
+        root_tenant_id="group-b",
+        tenant_id="group-b",
+        title="消防喷淋系统维保规范（租户B机密）",
+        content="消防水泵压力表标准 9.9MPa，仅限租户B可见。",
+        tags=["消防"],
+    )
+
+    hits = await store.search(
+        query="消防水泵压力表怎么检查",
+        ctx=_make_ctx(root_tenant_id="group-a"),
+        top_k=3,
+        mode="hybrid",
+        use_rerank=True,
+    )
+    assert len(hits) >= 1
+    assert hits[0].doc_id == "d-fire"
+    assert all(h.doc_id != "d-other" for h in hits)
+    bd = hits[0].score_breakdown
+    assert "vector_score" in bd and "bm25_score" in bd and "rrf_score" in bd and "rerank_score" in bd
+    assert bd["bm25_score"] > 0
+    assert bd["rerank_score"] > 0
+
+
+@pytest.mark.asyncio
+async def test_pipeline_fault_isolation_for_hooks_and_context() -> None:
+    """单个生命周期 Hook 或 ContextProvider 抛异常时，不能拖垮整个对话请求。"""
+
+    class BrokenHook:
+        id = "broken-hook"
+
+        async def on_before_run(self, state: RunState) -> None:
+            raise RuntimeError("hook before boom")
+
+        async def on_after_tool(self, tool_name: str, args: dict[str, Any], result: dict[str, Any], state: RunState) -> dict[str, Any]:
+            raise RuntimeError("hook tool boom")
+
+        async def on_after_run(self, state: RunState) -> None:
+            raise RuntimeError("hook after boom")
+
+    class BrokenContext:
+        id = "broken-rag"
+        priority = 20
+
+        async def provide(self, state: RunState) -> Any:
+            raise RuntimeError("rag down")
+
+    reg = HarnessRegistry()
+    reg.register_model(ScriptedWireAdapter(turns=[[WireChunk(kind="text_delta", text="仍可正常回复")]]))
+    reg.register_hook(BrokenHook())
+    reg.register_context(BrokenContext())
+    state = RunState(session_id="iso-1", agent_id="a1", user_input="hi", ctx=_make_ctx(), endpoint=_endpoint())
+
+    events = [ev async for ev in AgentPipeline(registry=reg, ledger=InMemorySessionLedger()).run(state)]
+    assert any(ev.type == "token" and ev.data["delta"] == "仍可正常回复" for ev in events)
+    assert any(ev.type == "done" for ev in events)
+    assert len(state.extras.get("hook_errors", [])) >= 2
+    assert len(state.extras.get("context_errors", [])) == 1
+
 

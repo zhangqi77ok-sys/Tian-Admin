@@ -25,7 +25,8 @@ from tian_contracts.ai import HitlApprovalTicket
 from ai_service.adapters.ledger_memory import InMemorySessionLedger
 from ai_service.adapters.rag_store import ScopedInMemoryRetriever
 from ai_service.adapters.wire_openai import OpenAICompatWireAdapter
-from ai_service.core.contracts import ModelEndpoint, RunState, ToolExecContext
+from ai_service.core.contracts import AgentSpec, ModelEndpoint, RunState, ToolExecContext
+from ai_service.core.orchestrator import MultiAgentOrchestrator
 from ai_service.core.parsing import DocumentParserRegistry
 from ai_service.core.pipeline import AgentPipeline
 from ai_service.core.registry import HarnessRegistry
@@ -129,6 +130,36 @@ class ProviderCreateRequest(BaseModel):
     context_window: int = Field(default=32768, ge=1024, le=1_000_000)
     timeout_sec: float = Field(default=45.0, ge=5.0, le=180.0)
     is_default: bool = False
+
+
+class RagSearchRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=2000)
+    top_k: int = Field(default=5, ge=1, le=20)
+    mode: str = Field(default="hybrid")  # "hybrid" | "semantic" | "keyword"
+    use_rerank: bool = True
+    vector_weight: float = Field(default=0.55, ge=0.0, le=1.0)
+    keyword_weight: float = Field(default=0.45, ge=0.0, le=1.0)
+
+
+class AgentSpecCreateRequest(BaseModel):
+    id: str = Field(..., min_length=2, max_length=64, pattern=r"^[a-zA-Z0-9._-]+$")
+    name: str = Field(..., min_length=1, max_length=80)
+    role: str = Field(..., min_length=1, max_length=300)
+    system_prompt: str = Field(..., min_length=1, max_length=4000)
+    allowed_tools: list[str] = Field(default_factory=list)
+    max_steps: int = Field(default=4, ge=1, le=8)
+    token_budget: int = Field(default=6000, ge=500, le=20000)
+
+
+class OrchestrateRequest(BaseModel):
+    session_id: str | None = None
+    message: str = Field(..., min_length=1, max_length=16000)
+    provider_id: str | None = None
+    enable_thinking: bool = False
+    max_rounds: int = Field(default=3, ge=1, le=6)
+    max_parallel_subagents: int = Field(default=3, ge=1, le=6)
+    total_token_budget: int = Field(default=24000, ge=2000, le=100000)
+    enabled_tools: list[str] | None = None
 
 
 class RagDocCreateRequest(BaseModel):
@@ -817,5 +848,202 @@ def build_harness_router(
             for r in reversed(audit_hook.records[-100:])
             if r.root_tenant_id == root_tid
         ]
+
+    # ---------- 知识库混合检索测试（语义 + BM25 + RRF + 重排） ----------
+    @router.post("/rag/search")
+    async def search_rag_documents(body: RagSearchRequest, request: Request) -> dict[str, Any]:
+        uid, tid, root_tid, bearer, trace_id = _extract_identity(request)
+        ctx = ToolExecContext(
+            user_id=uid,
+            tenant_id=tid,
+            root_tenant_id=root_tid,
+            session_id="rag-search-test",
+            trace_id=trace_id,
+            bearer_token=bearer,
+            permissions=frozenset({"*"}),
+        )
+        t0 = time.perf_counter()
+        hits = await retriever.search(
+            query=body.query,
+            ctx=ctx,
+            top_k=body.top_k,
+            mode=body.mode,
+            use_rerank=body.use_rerank,
+            vector_weight=body.vector_weight,
+            keyword_weight=body.keyword_weight,
+        )
+        elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
+        return {
+            "query": body.query,
+            "mode": body.mode,
+            "use_rerank": body.use_rerank,
+            "elapsed_ms": elapsed_ms,
+            "count": len(hits),
+            "hits": [
+                {
+                    "doc_id": h.doc_id,
+                    "title": h.title,
+                    "content": h.content,
+                    "score": h.score,
+                    "score_breakdown": h.score_breakdown,
+                    "metadata": h.metadata,
+                }
+                for h in hits
+            ],
+        }
+
+    # ---------- 专职子 Agent 注册表与多智能体编排 ----------
+    agent_specs: dict[str, AgentSpec] = {
+        "rag-researcher": AgentSpec(
+            id="rag-researcher",
+            name="知识检索专员",
+            role="专注检索企业知识库、规范制度与历史文档，给出带引用的精准依据",
+            system_prompt="你是知识检索专员。请优先依据已注入的企业知识库内容提炼关键条款与操作步骤，禁止编造。",
+            allowed_tools=frozenset(),
+            max_steps=3,
+            token_budget=5000,
+        ),
+        "iot-operator": AgentSpec(
+            id="iot-operator",
+            name="IoT 运维专员",
+            role="负责查询物联设备清单、在线状态与实时告警信息",
+            system_prompt="你是 IoT 运维专员。请调用 IoT 只读工具核实设备状态与告警详情，并给出简洁的研判摘要。",
+            allowed_tools=frozenset({"iot.list_devices", "iot.list_alarms"}),
+            max_steps=4,
+            token_budget=6000,
+        ),
+        "form-workflow-analyst": AgentSpec(
+            id="form-workflow-analyst",
+            name="表单与流程专员",
+            role="负责查阅动态表单定义、字段结构与业务流程配置",
+            system_prompt="你是表单与流程专员。请调用只读工具获取表单清单与配置信息，严禁未经审批直接修改业务数据。",
+            allowed_tools=frozenset({"iam.list_forms"}),
+            max_steps=4,
+            token_budget=6000,
+        ),
+    }
+
+    @router.get("/agents")
+    async def list_agents() -> list[dict[str, Any]]:
+        return [
+            {
+                "id": s.id,
+                "name": s.name,
+                "role": s.role,
+                "system_prompt": s.system_prompt,
+                "allowed_tools": sorted(s.allowed_tools),
+                "max_steps": s.max_steps,
+                "token_budget": s.token_budget,
+                "is_dynamic": s.is_dynamic,
+            }
+            for s in agent_specs.values()
+        ]
+
+    @router.post("/agents", status_code=status.HTTP_201_CREATED)
+    async def create_agent(body: AgentSpecCreateRequest) -> dict[str, Any]:
+        spec = AgentSpec(
+            id=body.id,
+            name=body.name,
+            role=body.role,
+            system_prompt=body.system_prompt,
+            allowed_tools=frozenset(body.allowed_tools),
+            max_steps=body.max_steps,
+            token_budget=body.token_budget,
+            is_dynamic=False,
+        )
+        agent_specs[spec.id] = spec
+        return {
+            "id": spec.id,
+            "name": spec.name,
+            "role": spec.role,
+            "allowed_tools": sorted(spec.allowed_tools),
+            "max_steps": spec.max_steps,
+            "token_budget": spec.token_budget,
+        }
+
+    @router.delete("/agents/{agent_id}")
+    async def delete_agent(agent_id: str) -> dict[str, str]:
+        if agent_id not in agent_specs:
+            raise HTTPException(status_code=404, detail="子 Agent 不存在")
+        del agent_specs[agent_id]
+        return {"status": "DELETED", "id": agent_id}
+
+    @router.post("/orchestrate")
+    async def orchestrate_sse(body: OrchestrateRequest, request: Request) -> StreamingResponse:
+        uid, tid, root_tid, bearer, trace_id = _extract_identity(request)
+        prov = _pick_provider(root_tid, body.provider_id)
+        if prov is None:
+            raise HTTPException(status_code=400, detail="尚未配置可用的模型渠道，请先在「模型渠道」中添加并启用。")
+
+        session_id = body.session_id or str(uuid.uuid4())
+        sess = sessions.get(session_id)
+        if sess is None or sess.root_tenant_id != root_tid:
+            sess = SessionRecord(
+                id=session_id,
+                root_tenant_id=root_tid,
+                user_id=uid,
+                title=f"[编排] {body.message.strip()[:28] or '多智能体任务'}",
+                provider_id=prov.id,
+                enable_rag=True,
+                enabled_tools=body.enabled_tools,
+            )
+            sessions[session_id] = sess
+
+        plain_key = ""
+        if prov.api_key_enc:
+            try:
+                plain_key = decrypt_field(prov.api_key_enc, _enc_key())
+            except Exception:
+                plain_key = ""
+
+        endpoint = ModelEndpoint(
+            provider_id=prov.id,
+            provider_type=prov.provider_type,
+            base_url=prov.base_url,
+            model_name=prov.model_name,
+            api_key=plain_key,
+            context_window=prov.context_window,
+            timeout_seconds=prov.timeout_sec,
+            enable_thinking=body.enable_thinking,
+        )
+        ctx = ToolExecContext(
+            user_id=uid,
+            tenant_id=tid,
+            root_tenant_id=root_tid,
+            session_id=session_id,
+            trace_id=trace_id,
+            bearer_token=bearer,
+            permissions=frozenset({"*"}),
+        )
+        orchestrator = MultiAgentOrchestrator(
+            registry=registry,
+            ledger=ledger,
+            pipeline=pipeline,
+            specs=agent_specs,
+            hitl_gate=hitl_gate,
+            max_rounds=body.max_rounds,
+            max_parallel_subagents=body.max_parallel_subagents,
+        )
+
+        async def _sse_gen():
+            try:
+                async for ev in orchestrator.run(
+                    user_input=body.message,
+                    ctx=ctx,
+                    endpoint=endpoint,
+                    session_id=session_id,
+                    total_token_budget=body.total_token_budget,
+                    parent_enabled_tools=set(body.enabled_tools) if body.enabled_tools is not None else None,
+                ):
+                    yield f"event: {ev.type}\ndata: {json.dumps(ev.data, ensure_ascii=False)}\n\n"
+                sess.updated_at = time.time()
+            except Exception as exc:
+                yield f"event: error\ndata: {json.dumps({'message': str(exc)}, ensure_ascii=False)}\n\n"
+
+        return StreamingResponse(
+            _sse_gen(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     return router, registry

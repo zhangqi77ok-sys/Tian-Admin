@@ -64,6 +64,30 @@ class ContextProvider(Protocol):
 
 
 @runtime_checkable
+class EmbeddingPlugin(Protocol):
+    """向量嵌入插件契约：隔离本地哈希向量与外部 Embedding API（OpenAI/BGE/Qwen）。"""
+
+    id: str
+
+    async def embed(self, texts: list[str]) -> list[list[float]]: ...
+
+
+@runtime_checkable
+class RerankerPlugin(Protocol):
+    """重排器插件契约：对混合召回候选做交叉精排（可替换为 BGE-Reranker/Cohere）。"""
+
+    id: str
+
+    async def rerank(
+        self,
+        *,
+        query: str,
+        snippets: list[RagSnippet],
+        top_k: int = 5,
+    ) -> list[RagSnippet]: ...
+
+
+@runtime_checkable
 class RetrieverPlugin(Protocol):
     """知识库检索插件契约：隔离底层存储（内存 / PGVector / Milvus / ES）。"""
 

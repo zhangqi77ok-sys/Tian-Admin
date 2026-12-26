@@ -23,6 +23,30 @@ interface UploadReport {
   warnings?: string[];
 }
 
+interface SearchHit {
+  doc_id: string;
+  title: string;
+  content: string;
+  score: number;
+  score_breakdown?: {
+    vector_score?: number;
+    bm25_score?: number;
+    rrf_score?: number;
+    rerank_score?: number;
+    final_score?: number;
+  };
+  metadata?: { tags?: string[]; chunk_strategy?: string };
+}
+
+interface SearchResponse {
+  query: string;
+  mode: string;
+  use_rerank: boolean;
+  elapsed_ms: number;
+  count: number;
+  hits: SearchHit[];
+}
+
 const STRATEGY_ZH: Record<string, string> = {
   paragraph: '按段落',
   fixed: '固定窗口',
@@ -42,6 +66,28 @@ export const AiKnowledgePanel: React.FC = () => {
   const [content, setContent] = useState('');
   const [lastReport, setLastReport] = useState<UploadReport | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  // 混合检索调试状态
+  const [testQuery, setTestQuery] = useState('');
+  const [searchMode, setSearchMode] = useState<'hybrid' | 'semantic' | 'keyword'>('hybrid');
+  const [useRerank, setUseRerank] = useState(true);
+  const [searchRes, setSearchRes] = useState<SearchResponse | null>(null);
+
+  const handleTestSearch = async () => {
+    if (!testQuery.trim()) {
+      toast.error('请输入要测试的检索问题');
+      return;
+    }
+    setBusy('search');
+    try {
+      const res = await apiClient.request<SearchResponse>('/ai-api/api/v1/ai/rag/search', {
+        method: 'POST',
+        body: { query: testQuery.trim(), top_k: 5, mode: searchMode, use_rerank: useRerank },
+      });
+      setSearchRes(res.data);
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const loadDocs = useCallback(async () => {
     const res = await apiClient.request<RagDocItem[]>('/ai-api/api/v1/ai/rag/documents');
@@ -304,6 +350,96 @@ export const AiKnowledgePanel: React.FC = () => {
               )}
             </tbody>
           </table>
+        </div>
+
+        {/* 混合检索与重排测试台 */}
+        <div className="border-t border-slate-200 bg-slate-50/70 p-4">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-800">
+              检索效果测试（语义向量 + Okapi BM25 + RRF 融合 + 重排）
+            </span>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <select
+                className="ant-select h-7 rounded border border-slate-200 bg-white px-2 text-xs"
+                value={searchMode}
+                onChange={(e) => setSearchMode(e.target.value as 'hybrid' | 'semantic' | 'keyword')}
+              >
+                <option value="hybrid">混合检索 (RRF)</option>
+                <option value="semantic">仅语义向量</option>
+                <option value="keyword">仅关键词 (BM25)</option>
+              </select>
+              <label className="inline-flex cursor-pointer items-center gap-1 text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={useRerank}
+                  onChange={(e) => setUseRerank(e.target.checked)}
+                />
+                启用重排 (Rerank)
+              </label>
+            </div>
+          </div>
+          <div className="flex gap-2">
+            <input
+              className="ant-input h-8 flex-1 rounded border border-slate-200 bg-white px-2.5 text-xs"
+              placeholder="输入测试问题，查看多路召回与重排分数拆解..."
+              value={testQuery}
+              onChange={(e) => setTestQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void handleTestSearch();
+              }}
+            />
+            <Button size="sm" variant="primary" loading={busy === 'search'} onClick={() => void handleTestSearch()}>
+              测试检索
+            </Button>
+          </div>
+          {searchRes && (
+            <div className="mt-3 space-y-2">
+              <div className="text-[11px] text-slate-500">
+                命中 {searchRes.count} 条 · 模式 {searchRes.mode} · 重排 {searchRes.use_rerank ? '开启' : '关闭'} · 耗时 {searchRes.elapsed_ms} ms
+              </div>
+              {searchRes.hits.length === 0 ? (
+                <div className="rounded border border-dashed border-slate-300 bg-white p-3 text-center text-xs text-slate-400">
+                  未命中相关切片
+                </div>
+              ) : (
+                searchRes.hits.map((hit, idx) => (
+                  <div key={`${hit.doc_id}-${idx}`} className="rounded-lg border border-slate-200 bg-white p-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-800">
+                        #{idx + 1} {hit.title}
+                      </span>
+                      <div className="flex flex-wrap gap-1.5 font-mono text-[10px]">
+                        <StatusTag tone="blue">总分 {hit.score}</StatusTag>
+                        {hit.score_breakdown?.vector_score !== undefined && (
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-600">
+                            向量 {hit.score_breakdown.vector_score}
+                          </span>
+                        )}
+                        {hit.score_breakdown?.bm25_score !== undefined && (
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-600">
+                            BM25 {hit.score_breakdown.bm25_score}
+                          </span>
+                        )}
+                        {hit.score_breakdown?.rrf_score !== undefined && (
+                          <span className="rounded bg-purple-50 px-1.5 py-0.5 text-purple-700">
+                            RRF {hit.score_breakdown.rrf_score}
+                          </span>
+                        )}
+                        {hit.score_breakdown?.rerank_score !== undefined && (
+                          <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-emerald-700">
+                            重排 {hit.score_breakdown.rerank_score}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <p className="mt-1.5 line-clamp-3 whitespace-pre-wrap text-[11px] leading-relaxed text-slate-600">
+                      {hit.content}
+                    </p>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
         </div>
       </div>
     </div>
