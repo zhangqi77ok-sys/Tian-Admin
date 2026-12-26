@@ -337,3 +337,57 @@ async def test_harness_fastapi_router_providers_rag_and_sessions() -> None:
         assert docs[0]["chunk_strategy"] == "parent_child"
         assert docs[0]["tags"] == ["化工", "安全"]
 
+        # 8. Skill CRUD + Toggle
+        sk = await client.post(
+            "/api/v1/ai/skills",
+            json={
+                "id": "ehs-check",
+                "name": "隐患复核技能",
+                "description": "隐患核查 SOP",
+                "instructions": "先查设备再输出建议",
+                "bound_tools": ["iot.list_devices"],
+            },
+        )
+        assert sk.status_code == 201
+        tog = await client.post("/api/v1/ai/skills/ehs-check/toggle")
+        assert tog.status_code == 200 and tog.json()["enabled"] is False
+        assert (await client.delete("/api/v1/ai/skills/ehs-check")).status_code == 200
+
+        # 9. MCP Server CRUD + SSRF check
+        bad_mcp = await client.post(
+            "/api/v1/ai/mcp-servers",
+            json={"id": "evil", "name": "evil", "url": "http://169.254.169.254/mcp"},
+        )
+        assert bad_mcp.status_code == 400
+        ok_mcp = await client.post(
+            "/api/v1/ai/mcp-servers",
+            json={
+                "id": "demo-mcp",
+                "name": "示例 MCP",
+                "url": "https://example.com/mcp",
+                "auth_header_value": "secret-token-123",
+            },
+        )
+        assert ok_mcp.status_code == 201
+        assert ok_mcp.json()["has_auth"] is True
+        assert "secret-token" not in str(ok_mcp.json())
+
+
+@pytest.mark.asyncio
+async def test_document_parser_magic_bytes_and_strategies() -> None:
+    from ai_service.core.parsing import DocumentParserRegistry, detect_file_format
+
+    reg = DocumentParserRegistry()
+    # Magic bytes override spoofed extension
+    assert detect_file_format(b"%PDF-1.7\n...", "fake.txt") == "pdf"
+    assert detect_file_format(b"\x89PNG\r\n\x1a\n...", "doc.bin") == "image"
+
+    csv_doc = await reg.parse_file("设备,温度\nA01,45".encode("utf-8"), "data.csv")
+    assert csv_doc.detected_format == "csv"
+    assert "| 设备 | 温度 |" in csv_doc.merged_text
+
+    pdf_doc = await reg.parse_file(b"%PDF-1.4\n/Type /Page\n/Subtype /Image\n", "manual.pdf")
+    assert pdf_doc.detected_format == "pdf"
+    assert pdf_doc.image_count == 1
+    assert len(pdf_doc.warnings) >= 1
+

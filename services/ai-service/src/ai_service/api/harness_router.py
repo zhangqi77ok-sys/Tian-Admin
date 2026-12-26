@@ -26,6 +26,7 @@ from ai_service.adapters.ledger_memory import InMemorySessionLedger
 from ai_service.adapters.rag_store import ScopedInMemoryRetriever
 from ai_service.adapters.wire_openai import OpenAICompatWireAdapter
 from ai_service.core.contracts import ModelEndpoint, RunState, ToolExecContext
+from ai_service.core.parsing import DocumentParserRegistry
 from ai_service.core.pipeline import AgentPipeline
 from ai_service.core.registry import HarnessRegistry
 from ai_service.core.security import validate_outbound_url
@@ -188,6 +189,30 @@ class DynamicHttpTool:
                 return {"text": resp.text[:2000]}
 
 
+class SkillCreateRequest(BaseModel):
+    """业务 Skill 技能包：打包 SOP 提示词 + 绑定工具白名单 + 风险策略。"""
+
+    id: str = Field(min_length=2, max_length=64)
+    name: str = Field(min_length=1, max_length=128)
+    description: str = Field(min_length=2, max_length=300)
+    category: str = Field(default="GENERAL", max_length=64)
+    instructions: str = Field(min_length=2, max_length=4000)
+    bound_tools: list[str] = Field(default_factory=list)
+    enabled: bool = True
+
+
+class McpServerCreateRequest(BaseModel):
+    """标准 MCP (Model Context Protocol) 服务连接配置。"""
+
+    id: str = Field(min_length=2, max_length=64)
+    name: str = Field(min_length=1, max_length=128)
+    transport: str = Field(default="streamable_http")  # streamable_http | sse
+    url: str = Field(min_length=4, max_length=512)
+    auth_header_value: str = Field(default="")
+    description: str = Field(default="", max_length=300)
+    enabled: bool = True
+
+
 class SessionCreateRequest(BaseModel):
     title: str = Field(default="新对话", max_length=200)
     provider_id: str | None = None
@@ -264,6 +289,29 @@ def build_harness_router(
     providers: dict[str, ProviderRecord] = {}
     sessions: dict[str, SessionRecord] = {}
     custom_tools: dict[str, CustomToolCreateRequest] = {}
+    parser_registry = DocumentParserRegistry()
+    # 预置两个标准 Skill 示例（开箱即用，支持页面编辑/启停/删除）
+    skills: dict[str, SkillCreateRequest] = {
+        "iot-alarm-triage": SkillCreateRequest(
+            id="iot-alarm-triage",
+            name="IoT 告警研判助手",
+            description="自动查询设备实时状态与告警流水，并结合知识库 SOP 给出处置建议",
+            category="IOT",
+            instructions="先调用 iot.list_alarms 与 iot.list_devices 获取现场事实，再按严重程度列出处置优先级与复核建议。",
+            bound_tools=["iot.list_alarms", "iot.list_devices"],
+            enabled=True,
+        ),
+        "form-ops-assistant": SkillCreateRequest(
+            id="form-ops-assistant",
+            name="表单与流程运维助手",
+            description="查询租户表单模板，涉及批量修改时强制进入人工审批（HITL）",
+            category="LOWCODE",
+            instructions="查询表单定义用 forms.list_definitions；任何批量更新必须先向用户复述影响范围并走审批确认。",
+            bound_tools=["forms.list_definitions", "forms.batch_update"],
+            enabled=True,
+        ),
+    }
+    mcp_servers: dict[str, dict[str, Any]] = {}
 
     def _visible_providers(root_tid: str) -> list[ProviderRecord]:
         return [
@@ -411,6 +459,175 @@ def build_harness_router(
         custom_tools.pop(tool_name, None)
         registry.unregister_tool(tool_name)
         return {"deleted": True, "name": tool_name}
+
+    # ---------- Skill 技能包管理 ----------
+    @router.get("/skills")
+    async def list_skills() -> list[dict[str, Any]]:
+        return [s.model_dump() for s in skills.values()]
+
+    @router.post("/skills", status_code=status.HTTP_201_CREATED)
+    async def upsert_skill(body: SkillCreateRequest) -> dict[str, Any]:
+        skills[body.id.strip()] = body
+        return body.model_dump()
+
+    @router.post("/skills/{skill_id}/toggle")
+    async def toggle_skill(skill_id: str) -> dict[str, Any]:
+        sk = skills.get(skill_id)
+        if sk is None:
+            raise HTTPException(status_code=404, detail="Skill 技能包不存在")
+        updated = sk.model_copy(update={"enabled": not sk.enabled})
+        skills[skill_id] = updated
+        return updated.model_dump()
+
+    @router.delete("/skills/{skill_id}")
+    async def delete_skill(skill_id: str) -> dict[str, Any]:
+        if skills.pop(skill_id, None) is None:
+            raise HTTPException(status_code=404, detail="Skill 技能包不存在")
+        return {"deleted": True, "id": skill_id}
+
+    # ---------- MCP Server 标准协议管理 & 工具发现 ----------
+    @router.get("/mcp-servers")
+    async def list_mcp_servers() -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for s in mcp_servers.values():
+            out.append({k: v for k, v in s.items() if k != "auth_header_enc"})
+        return out
+
+    @router.post("/mcp-servers", status_code=status.HTTP_201_CREATED)
+    async def upsert_mcp_server(body: McpServerCreateRequest) -> dict[str, Any]:
+        try:
+            validate_outbound_url(body.url)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        auth_enc = encrypt_field(body.auth_header_value.strip(), _enc_key()) if body.auth_header_value.strip() else None
+        rec = {
+            "id": body.id.strip(),
+            "name": body.name.strip(),
+            "transport": body.transport,
+            "url": body.url.strip(),
+            "description": body.description.strip(),
+            "enabled": body.enabled,
+            "has_auth": bool(auth_enc),
+            "auth_header_enc": auth_enc,
+            "discovered_tools": [],
+            "last_status": "PENDING",
+        }
+        mcp_servers[rec["id"]] = rec
+        return {k: v for k, v in rec.items() if k != "auth_header_enc"}
+
+    @router.post("/mcp-servers/{server_id}/discover")
+    async def discover_mcp_tools(server_id: str) -> dict[str, Any]:
+        """向标准 MCP Server 发送 JSON-RPC `tools/list` 探测并同步工具列表。"""
+        srv = mcp_servers.get(server_id)
+        if srv is None:
+            raise HTTPException(status_code=404, detail="MCP Server 不存在")
+        headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+        if srv.get("auth_header_enc"):
+            try:
+                token = decrypt_field(srv["auth_header_enc"], _enc_key())
+                headers["Authorization"] = token if token.lower().startswith("bearer ") else f"Bearer {token}"
+            except Exception:
+                pass
+        rpc_body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
+        try:
+            async with httpx.AsyncClient(timeout=12.0) as client:
+                resp = await client.post(srv["url"], json=rpc_body, headers=headers)
+            if resp.status_code >= 400:
+                srv["last_status"] = f"ERROR_{resp.status_code}"
+                return {"ok": False, "status": resp.status_code, "detail": resp.text[:300]}
+            payload = resp.json()
+            tools = (payload.get("result") or {}).get("tools") or []
+            srv["discovered_tools"] = [str(t.get("name")) for t in tools if isinstance(t, dict) and t.get("name")]
+            srv["last_status"] = "HEALTHY"
+            return {"ok": True, "tool_count": len(srv["discovered_tools"]), "tools": srv["discovered_tools"]}
+        except Exception as exc:
+            srv["last_status"] = "UNREACHABLE"
+            return {"ok": False, "status": 0, "detail": str(exc)}
+
+    @router.delete("/mcp-servers/{server_id}")
+    async def delete_mcp_server(server_id: str) -> dict[str, Any]:
+        if mcp_servers.pop(server_id, None) is None:
+            raise HTTPException(status_code=404, detail="MCP Server 不存在")
+        return {"deleted": True, "id": server_id}
+
+    # ---------- 知识库文件上传（自动识别格式 + 策略化解析 + 分片入库） ----------
+    @router.post("/rag/documents/upload", status_code=status.HTTP_201_CREATED)
+    async def upload_rag_document(request: Request) -> dict[str, Any]:
+        from email import policy as email_policy
+        from email.parser import BytesParser
+
+        _, tid, root_tid, _, _ = _extract_identity(request)
+        ct_header = request.headers.get("content-type", "")
+        if "multipart/form-data" not in ct_header.lower():
+            raise HTTPException(status_code=400, detail="请使用 multipart/form-data 上传文件")
+        raw_body = await request.body()
+        msg = BytesParser(policy=email_policy.default).parsebytes(
+            f"Content-Type: {ct_header}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1") + raw_body
+        )
+        fields: dict[str, str] = {}
+        file_bytes: bytes | None = None
+        filename = "upload.txt"
+        for part in msg.iter_parts():
+            name = part.get_param("name", header="content-disposition")
+            if not name:
+                continue
+            payload = part.get_payload(decode=True) or b""
+            fn = part.get_filename()
+            if fn is not None:
+                filename = fn
+                file_bytes = payload
+            else:
+                fields[str(name)] = payload.decode("utf-8", errors="replace")
+        if not file_bytes:
+            raise HTTPException(status_code=400, detail="未检测到上传文件")
+
+        parsed = await parser_registry.parse_file(
+            file_bytes,
+            filename,
+            enable_vlm_for_images=fields.get("enable_vlm", "true").lower() in ("true", "1", "yes"),
+        )
+        merged = parsed.merged_text
+        if not merged.strip():
+            raise HTTPException(status_code=422, detail="文件未提取出有效文本内容")
+
+        title = (fields.get("title") or filename.rsplit(".", 1)[0]).strip()
+        category = (fields.get("category") or "SOP").strip()
+        strategy = (fields.get("chunk_strategy") or "parent_child").strip()
+        chunk_size = int(fields.get("chunk_size") or 500)
+        chunk_overlap = int(fields.get("chunk_overlap") or 80)
+        tags = [t.strip() for t in (fields.get("tags") or "").replace("，", ",").split(",") if t.strip()]
+
+        doc_id = str(uuid.uuid4())
+        count = retriever.add_document(
+            doc_id=doc_id,
+            root_tenant_id=root_tid,
+            tenant_id=tid,
+            title=title,
+            content=merged,
+            chunk_strategy=strategy,
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
+            tags=tags,
+            metadata={
+                "category": category,
+                "source_file": filename,
+                "detected_format": parsed.detected_format,
+                "parser_name": parsed.parser_name,
+                "page_count": parsed.page_count,
+                "image_count": parsed.image_count,
+            },
+        )
+        return {
+            "doc_id": doc_id,
+            "title": title,
+            "detected_format": parsed.detected_format,
+            "parser_name": parsed.parser_name,
+            "page_count": parsed.page_count,
+            "image_count": parsed.image_count,
+            "warnings": parsed.warnings,
+            "chunk_strategy": strategy,
+            "chunk_count": count,
+        }
 
     # ---------- 知识库文档 CRUD ----------
     @router.get("/rag/documents")
