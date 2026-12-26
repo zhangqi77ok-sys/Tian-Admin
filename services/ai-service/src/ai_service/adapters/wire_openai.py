@@ -1,0 +1,131 @@
+"""OpenAI 兼容流式线协议适配器（借鉴 Pi 的统一线协议思想）。
+
+一套代码通吃 DeepSeek / 通义千问 / Kimi / OpenAI / 本地 Ollama / vLLM。
+特点：
+- 复用进程级 `httpx.AsyncClient` 连接池，消除每次请求的 TLS 握手开销；
+- 内置 SSRF 出网校验，禁止访问云元数据地址；
+- 完整拼接流式 `delta.tool_calls` 分片，兼容各家 OpenAI-compat 细节差异。
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator
+from typing import Any
+
+import httpx
+
+from ai_service.core.contracts import ModelEndpoint, WireChunk, WireToolCall
+from ai_service.core.security import validate_outbound_url
+
+
+class OpenAICompatWireAdapter:
+    """实现 ModelWireAdapter Protocol 的 OpenAI `/chat/completions` 流式适配器。"""
+
+    provider_type = "openai_compat"
+
+    def __init__(self, client: httpx.AsyncClient | None = None) -> None:
+        self._owns_client = client is None
+        self._client = client or httpx.AsyncClient(
+            limits=httpx.Limits(max_connections=100, max_keepalive_connections=30),
+            timeout=httpx.Timeout(connect=5.0, read=60.0, write=10.0, pool=5.0),
+        )
+
+    async def close(self) -> None:
+        if self._owns_client:
+            await self._client.aclose()
+
+    async def stream_chat(
+        self,
+        *,
+        endpoint: ModelEndpoint,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+    ) -> AsyncIterator[WireChunk]:
+        base = endpoint.base_url.rstrip("/")
+        url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
+        validate_outbound_url(url)
+
+        headers = {"Content-Type": "application/json"}
+        if endpoint.api_key:
+            headers["Authorization"] = f"Bearer {endpoint.api_key}"
+
+        body: dict[str, Any] = {
+            "model": endpoint.model_name,
+            "messages": messages,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+            "max_tokens": endpoint.max_output_tokens,
+        }
+        if tools:
+            body["tools"] = tools
+            body["tool_choice"] = "auto"
+
+        # 累积流式分片中的 tool_calls（index -> {id, name, args}）
+        partial_calls: dict[int, dict[str, str]] = {}
+
+        async with self._client.stream(
+            "POST",
+            url,
+            headers=headers,
+            json=body,
+            timeout=endpoint.timeout_seconds,
+        ) as resp:
+            if resp.status_code >= 400:
+                detail = (await resp.aread()).decode("utf-8", errors="replace")[:400]
+                raise RuntimeError(f"LLM 上游错误 ({resp.status_code}): {detail}")
+
+            async for raw_line in resp.aiter_lines():
+                line = raw_line.strip()
+                if not line or not line.startswith("data:"):
+                    continue
+                payload_str = line[5:].strip()
+                if payload_str == "[DONE]":
+                    break
+                try:
+                    event = json.loads(payload_str)
+                except json.JSONDecodeError:
+                    continue
+
+                usage = event.get("usage")
+                if isinstance(usage, dict):
+                    yield WireChunk(
+                        kind="usage",
+                        prompt_tokens=int(usage.get("prompt_tokens") or 0),
+                        completion_tokens=int(usage.get("completion_tokens") or 0),
+                    )
+
+                choices = event.get("choices") or []
+                if not choices:
+                    continue
+                choice = choices[0]
+                delta = choice.get("delta") or {}
+
+                if delta.get("content"):
+                    yield WireChunk(kind="text_delta", text=str(delta["content"]))
+
+                for tc_delta in delta.get("tool_calls") or []:
+                    idx = int(tc_delta.get("index", 0))
+                    buf = partial_calls.setdefault(idx, {"id": "", "name": "", "args": ""})
+                    if tc_delta.get("id"):
+                        buf["id"] = str(tc_delta["id"])
+                    fn = tc_delta.get("function") or {}
+                    if fn.get("name"):
+                        buf["name"] += str(fn["name"])
+                    if fn.get("arguments"):
+                        buf["args"] += str(fn["arguments"])
+
+                finish_reason = choice.get("finish_reason")
+                if finish_reason:
+                    for idx in sorted(partial_calls.keys()):
+                        buf = partial_calls[idx]
+                        yield WireChunk(
+                            kind="tool_call",
+                            tool_call=WireToolCall(
+                                call_id=buf["id"] or f"call_{idx}",
+                                name=buf["name"],
+                                arguments_raw=buf["args"],
+                            ),
+                        )
+                    partial_calls.clear()
+                    yield WireChunk(kind="finish", finish_reason=str(finish_reason))

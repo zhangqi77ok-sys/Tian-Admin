@@ -20,3 +20,8 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto;
 CREATE DATABASE tian_workflow_db;
 \connect tian_workflow_db;
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+-- Dedicated AI Agent Harness database (providers, sessions, event ledger, RAG, HITL, audits)
+CREATE DATABASE tian_ai_db;
+\connect tian_ai_db;
+CREATE EXTENSION IF NOT EXISTS pgcrypto;

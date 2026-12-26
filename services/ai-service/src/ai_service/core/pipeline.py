@@ -1,0 +1,327 @@
+"""L0 12 步标准 Agent 执行管道（AgentPipeline）。
+
+执行链路：
+① 输入与守门 (on_before_run) → ② 账本追加 USER_MESSAGE → ③ 上下文注入（按 priority 升序）
+→ ④ 上下文压缩与预算检查 → ⑤ 模型流式推理 → ⑥ 工具调用解析与 Schema 校验
+→ ⑦ OBO 权限交集与 HITL 门禁 → ⑧ 并发/超时沙箱执行 → ⑨ 结果清洗脱敏防注入
+→ ⑩ 账本回写与模型回填 → ⑪ 步数/死循环/预算控制（回 ④）→ ⑫ 收尾审计结算 (on_after_run)。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from typing import Any
+
+from ai_service.core.compaction import compact_messages, estimate_messages_tokens
+from ai_service.core.contracts import EventType, PipelineEvent, RunState, WireToolCall
+from ai_service.core.protocols import HitlGate, SessionLedger
+from ai_service.core.registry import HarnessRegistry
+from ai_service.core.sanitizer import sanitize_tool_output
+from ai_service.core.security import (
+    check_obo_permission,
+    make_call_signature,
+    validate_tool_args,
+)
+
+
+class AgentPipeline:
+    """无状态微内核执行器：所有状态保存在 RunState + SessionLedger 中，天然支持水平扩容。"""
+
+    def __init__(
+        self,
+        *,
+        registry: HarnessRegistry,
+        ledger: SessionLedger,
+        hitl_gate: HitlGate | None = None,
+    ) -> None:
+        self.registry = registry
+        self.ledger = ledger
+        self.hitl_gate = hitl_gate
+
+    async def run(self, state: RunState) -> AsyncIterator[PipelineEvent]:
+        """执行完整 12 步管道并通过异步生成器实时推送流式事件。"""
+        # ① 前置 Hook（配额预扣、输入长度检查、限流等）
+        for hook in self.registry.list_hooks():
+            await hook.on_before_run(state)
+
+        # ② 将用户输入追加至 Append-Only 事件账本
+        await self.ledger.append(
+            session_id=state.session_id,
+            root_tenant_id=state.ctx.root_tenant_id,
+            event_type=EventType.USER_MESSAGE,
+            payload={"content": state.user_input, "user_id": state.ctx.user_id},
+            trace_id=state.ctx.trace_id,
+        )
+
+        # ③ 执行 ContextProvider 插件注入上下文（固定前缀靠前命中 Prompt Cache）
+        context_msgs = await self._build_context_messages(state)
+        if not state.messages:
+            state.messages = [*context_msgs, {"role": "user", "content": state.user_input}]
+        else:
+            state.messages = [*context_msgs, *state.messages, {"role": "user", "content": state.user_input}]
+
+        adapter = self.registry.get_model(state.endpoint.provider_type)
+        if adapter is None:
+            err = f"未注册模型线协议适配器: {state.endpoint.provider_type}"
+            state.halted_reason = err
+            yield PipelineEvent(type="error", data={"message": err})
+            return
+
+        openai_tools = self.registry.export_openai_tools(state.enabled_tools)
+        assistant_texts: list[str] = []
+
+        # 主循环：受 max_steps / token_budget / 死循环签名三重保护
+        while state.step < state.max_steps:
+            state.step += 1
+
+            # ④ 上下文压缩与预算检查
+            state.messages, did_compact = compact_messages(
+                state.messages,
+                max_context_tokens=state.endpoint.context_window,
+            )
+            if did_compact:
+                await self.ledger.append(
+                    session_id=state.session_id,
+                    root_tenant_id=state.ctx.root_tenant_id,
+                    event_type=EventType.COMPACTION,
+                    payload={"step": state.step, "est_tokens": estimate_messages_tokens(state.messages)},
+                    trace_id=state.ctx.trace_id,
+                )
+                yield PipelineEvent(type="compaction", data={"step": state.step})
+
+            if state.total_tokens >= state.token_budget:
+                state.halted_reason = "TOKEN_BUDGET_EXCEEDED"
+                yield PipelineEvent(
+                    type="error",
+                    data={"code": "TOKEN_BUDGET_EXCEEDED", "message": "已达到单次对话 Token 预算上限"},
+                )
+                break
+
+            # ⑤ 调用模型线协议流式推理
+            step_text_parts: list[str] = []
+            step_tool_calls: list[WireToolCall] = []
+            async for chunk in adapter.stream_chat(
+                endpoint=state.endpoint,
+                messages=state.messages,
+                tools=openai_tools,
+            ):
+                if chunk.kind == "text_delta" and chunk.text:
+                    step_text_parts.append(chunk.text)
+                    yield PipelineEvent(type="token", data={"delta": chunk.text})
+                elif chunk.kind == "tool_call" and chunk.tool_call is not None:
+                    step_tool_calls.append(chunk.tool_call)
+                elif chunk.kind == "usage":
+                    state.prompt_tokens += chunk.prompt_tokens
+                    state.completion_tokens += chunk.completion_tokens
+
+            step_text = "".join(step_text_parts)
+            if step_text:
+                assistant_texts.append(step_text)
+
+            # 无工具调用 → 本轮直接收尾
+            if not step_tool_calls:
+                state.messages.append({"role": "assistant", "content": step_text})
+                break
+
+            # 记录模型的 assistant tool_calls 消息
+            state.messages.append(
+                {
+                    "role": "assistant",
+                    "content": step_text or None,
+                    "tool_calls": [
+                        {
+                            "id": tc.call_id,
+                            "type": "function",
+                            "function": {"name": tc.name, "arguments": tc.arguments_raw},
+                        }
+                        for tc in step_tool_calls
+                    ],
+                }
+            )
+
+            # ⑥~⑩ 解析、鉴权、HITL 门禁、沙箱并发执行、结果清洗、回填
+            paused, events = await self._handle_tool_calls(step_tool_calls, state)
+            for ev in events:
+                yield ev
+            if paused:
+                break
+
+            # ⑪ 若触发死循环熔断，提前结束
+            if state.halted_reason == "LOOP_DETECTED":
+                break
+        else:
+            state.halted_reason = "MAX_STEPS_REACHED"
+
+        state.final_text = "\n".join(t for t in assistant_texts if t).strip()
+
+        # ⑫ 收尾审计：写入 ASSISTANT_MESSAGE 并触发后置 Hook（配额核销、审计日志、NATS 事件）
+        if state.final_text:
+            await self.ledger.append(
+                session_id=state.session_id,
+                root_tenant_id=state.ctx.root_tenant_id,
+                event_type=EventType.ASSISTANT_MESSAGE,
+                payload={"content": state.final_text, "citations": state.rag_citations},
+                trace_id=state.ctx.trace_id,
+                tokens=state.completion_tokens,
+            )
+
+        for hook in self.registry.list_hooks():
+            await hook.on_after_run(state)
+
+        yield PipelineEvent(
+            type="done",
+            data={
+                "session_id": state.session_id,
+                "trace_id": state.ctx.trace_id,
+                "steps": state.step,
+                "prompt_tokens": state.prompt_tokens,
+                "completion_tokens": state.completion_tokens,
+                "total_tokens": state.total_tokens,
+                "citations": state.rag_citations,
+                "hitl_ticket_id": state.hitl_ticket_id,
+                "halted_reason": state.halted_reason,
+            },
+        )
+
+    async def _build_context_messages(self, state: RunState) -> list[dict[str, Any]]:
+        msgs: list[dict[str, Any]] = []
+        for provider in self.registry.list_contexts_sorted():
+            frag = await provider.provide(state)
+            if frag is not None and frag.content.strip():
+                msgs.append({"role": frag.role, "content": frag.content.strip()})
+        return msgs
+
+    async def _handle_tool_calls(
+        self,
+        calls: list[WireToolCall],
+        state: RunState,
+    ) -> tuple[bool, list[PipelineEvent]]:
+        emitted: list[PipelineEvent] = []
+        runnable: list[tuple[WireToolCall, Any, dict[str, Any]]] = []
+
+        for tc in calls:
+            # ⑥ 解析参数 & 白名单校验
+            tool = self.registry.get_tool(tc.name)
+            if tool is None or (state.enabled_tools is not None and tc.name not in state.enabled_tools):
+                err_msg = f"工具 {tc.name} 不存在或未在当前会话启用"
+                state.messages.append({"role": "tool", "tool_call_id": tc.call_id, "content": err_msg})
+                emitted.append(PipelineEvent(type="tool_result", data={"tool": tc.name, "status": "DENIED", "error": err_msg}))
+                continue
+
+            try:
+                args = json.loads(tc.arguments_raw) if tc.arguments_raw else {}
+                if not isinstance(args, dict):
+                    raise ValueError("arguments 必须是 JSON 对象")
+            except Exception as exc:
+                err_msg = f"参数 JSON 解析失败: {exc}"
+                state.messages.append({"role": "tool", "tool_call_id": tc.call_id, "content": err_msg})
+                emitted.append(PipelineEvent(type="tool_result", data={"tool": tc.name, "status": "ERROR", "error": err_msg}))
+                continue
+
+            schema_err = validate_tool_args(tool, args)
+            if schema_err:
+                state.messages.append({"role": "tool", "tool_call_id": tc.call_id, "content": schema_err})
+                emitted.append(PipelineEvent(type="tool_result", data={"tool": tc.name, "status": "ERROR", "error": schema_err}))
+                continue
+
+            # 死循环签名检测（同一轮内或跨轮完全相同的工具调用直接熔断）
+            sig = make_call_signature(tool.name, args)
+            if sig in state.seen_call_signatures:
+                state.halted_reason = "LOOP_DETECTED"
+                emitted.append(PipelineEvent(type="error", data={"code": "LOOP_DETECTED", "message": f"检测到重复工具调用 {tool.name}，已自动熔断"}))
+                return False, emitted
+            state.seen_call_signatures.add(sig)
+
+            # ⑦ OBO 权限交集校验
+            allowed, deny_reason = check_obo_permission(state.ctx, tool)
+            if not allowed:
+                await self.ledger.append(
+                    session_id=state.session_id,
+                    root_tenant_id=state.ctx.root_tenant_id,
+                    event_type=EventType.TOOL_RESULT,
+                    payload={"tool": tool.name, "status": "DENIED", "reason": deny_reason},
+                    trace_id=state.ctx.trace_id,
+                )
+                state.messages.append({"role": "tool", "tool_call_id": tc.call_id, "content": deny_reason})
+                emitted.append(PipelineEvent(type="tool_result", data={"tool": tool.name, "status": "DENIED", "error": deny_reason}))
+                continue
+
+            # ⑦ 高危操作 HITL 人工审批中断（不阻塞协程，落库后立即返回）
+            is_high_risk = tool.requires_hitl or tool.risk_level in ("HIGH", "CRITICAL")
+            if is_high_risk:
+                if self.hitl_gate is None:
+                    deny = "未配置 HITL 审批门禁，高危工具已拒绝执行"
+                    state.messages.append({"role": "tool", "tool_call_id": tc.call_id, "content": deny})
+                    emitted.append(PipelineEvent(type="tool_result", data={"tool": tool.name, "status": "DENIED", "error": deny}))
+                    continue
+                ticket_id = await self.hitl_gate.create_ticket(
+                    state=state,
+                    tool_name=tool.name,
+                    args=args,
+                    reason=f"高危工具 {tool.name} ({tool.risk_level}) 需要人工复核批准",
+                )
+                state.hitl_ticket_id = ticket_id
+                state.halted_reason = "HITL_PAUSED"
+                await self.ledger.append(
+                    session_id=state.session_id,
+                    root_tenant_id=state.ctx.root_tenant_id,
+                    event_type=EventType.HITL_PAUSED,
+                    payload={"ticket_id": ticket_id, "tool": tool.name, "args": args},
+                    trace_id=state.ctx.trace_id,
+                )
+                emitted.append(
+                    PipelineEvent(
+                        type="hitl_paused",
+                        data={"ticket_id": ticket_id, "tool": tool.name, "risk_level": tool.risk_level},
+                    )
+                )
+                return True, emitted
+
+            runnable.append((tc, tool, args))
+            emitted.append(PipelineEvent(type="tool_start", data={"tool": tool.name, "call_id": tc.call_id}))
+            await self.ledger.append(
+                session_id=state.session_id,
+                root_tenant_id=state.ctx.root_tenant_id,
+                event_type=EventType.TOOL_CALL,
+                payload={"call_id": tc.call_id, "tool": tool.name, "args": args},
+                trace_id=state.ctx.trace_id,
+            )
+
+        if not runnable:
+            return False, emitted
+
+        # ⑧ 多个只读工具并发执行（单工具硬超时隔离，互不连坐）
+        async def _exec_one(tc: WireToolCall, tool: Any, args: dict[str, Any]) -> tuple[WireToolCall, Any, dict[str, Any], dict[str, Any], str]:
+            try:
+                raw = await asyncio.wait_for(tool.execute(args, state.ctx), timeout=tool.timeout_seconds)
+                return tc, tool, args, raw, "COMPLETED"
+            except TimeoutError:
+                return tc, tool, args, {"error": f"工具执行超时 ({tool.timeout_seconds}s)"}, "TIMEOUT"
+            except Exception as exc:
+                return tc, tool, args, {"error": f"工具执行异常: {exc}"}, "ERROR"
+
+        results = await asyncio.gather(*(_exec_one(tc, tool, args) for tc, tool, args in runnable))
+
+        # ⑨ 结果清洗脱敏防注入 → ⑩ 账本回写 & 模型回填
+        for tc, tool, args, raw, exec_status in results:
+            for hook in self.registry.list_hooks():
+                raw = await hook.on_after_tool(tool.name, args, raw, state)
+            masked, wrapped_for_llm = sanitize_tool_output(tool.name, raw)
+            await self.ledger.append(
+                session_id=state.session_id,
+                root_tenant_id=state.ctx.root_tenant_id,
+                event_type=EventType.TOOL_RESULT,
+                payload={"call_id": tc.call_id, "tool": tool.name, "status": exec_status, "output": masked},
+                trace_id=state.ctx.trace_id,
+            )
+            state.messages.append({"role": "tool", "tool_call_id": tc.call_id, "content": wrapped_for_llm})
+            emitted.append(
+                PipelineEvent(
+                    type="tool_result",
+                    data={"tool": tool.name, "call_id": tc.call_id, "status": exec_status},
+                )
+            )
+
+        return False, emitted
