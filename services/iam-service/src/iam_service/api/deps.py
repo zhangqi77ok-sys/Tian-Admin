@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import os
+from collections.abc import AsyncIterator, Callable, Coroutine
 from dataclasses import dataclass
+from typing import Any
 
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy import text
@@ -219,3 +221,75 @@ def get_actor_id(
     if ctx is not None:
         return ctx.user_id
     return request.headers.get("X-Actor-Id", "system")
+
+
+def service_auth_required() -> bool:
+    """Mirror the service-auth middleware switch (compose sets it to true)."""
+    return os.getenv("SERVICE_AUTH_REQUIRED", "false").lower() in {"1", "true", "yes"}
+
+
+async def ensure_permission(
+    container: IAMContainer,
+    session: AsyncSession,
+    ctx: TenantContext | None,
+    *codes: str,
+) -> None:
+    """Vertical-escalation guard for IAM administration endpoints.
+
+    - Platform super admin (signed ctx on the platform tenant) always passes.
+    - An authenticated actor must hold at least one of ``codes`` (or ``*``)
+      in the RBAC snapshot compiled for their effective tenant.
+    - No ctx: rejected when SERVICE_AUTH_REQUIRED=true (production/compose).
+      When auth is explicitly disabled (zero-Docker local dev / tests that
+      bootstrap data before any account exists) the call is allowed, matching
+      the middleware's fail-open dev mode; flipping that default to
+      fail-closed is tracked as the next P0 item.
+    """
+    if ctx is None:
+        if service_auth_required():
+            raise HTTPException(status_code=401, detail="Authentication required.")
+        return
+    if is_platform_superadmin(ctx):
+        return
+    try:
+        snapshot = await container.rbac_compiler.compile_snapshot(
+            session, ctx.user_id, ctx.effective_tenant_id
+        )
+    except Exception as exc:  # inactive user / tenant, contractor guard, ...
+        raise HTTPException(status_code=403, detail=f"无权执行此操作：{exc}") from exc
+    granted = set(snapshot.action_perms)
+    if "*" in granted or granted.intersection(codes):
+        return
+    raise HTTPException(
+        status_code=403,
+        detail=f"缺少所需权限：{' / '.join(codes)}",
+    )
+
+
+def require_permission(
+    *codes: str,
+) -> Callable[..., Coroutine[Any, Any, TenantContext | None]]:
+    """FastAPI dependency factory: actor must hold one of ``codes``."""
+
+    async def _dependency(
+        ctx: TenantContext | None = Depends(get_optional_actor_ctx),
+        session: AsyncSession = Depends(get_session),
+        container: IAMContainer = Depends(get_container),
+    ) -> TenantContext | None:
+        await ensure_permission(container, session, ctx, *codes)
+        return ctx
+
+    return _dependency
+
+
+def ensure_same_root(
+    ctx: TenantContext | None,
+    target_root_tenant_id: str,
+    *,
+    detail: str = "禁止跨集团操作其他租户数据",
+) -> None:
+    """Horizontal-escalation guard: non-platform actors stay in their root tenant."""
+    if ctx is None or is_platform_superadmin(ctx):
+        return
+    if target_root_tenant_id != ctx.root_tenant_id:
+        raise HTTPException(status_code=403, detail=detail)

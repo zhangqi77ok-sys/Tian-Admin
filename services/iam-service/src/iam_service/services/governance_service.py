@@ -243,10 +243,20 @@ class GovernanceService:
                 raise ValidationError(f"Unknown role_ids: {missing}")
             roles = [by_id[rid] for rid in cleaned]
 
+        # Roles and the assignment tenant must belong to the user's root tenant;
+        # a role minted in another group must never attach across the boundary.
+        for role in roles:
+            if role.root_tenant_id != user.root_tenant_id:
+                raise CrossTenantAccessError(
+                    "禁止将其他集团的角色分配给本集团用户"
+                )
+
         # Resolve target tenant per role (use provided tenant_id or role.tenant_id)
         override_tenant = (
             await self.tenants.get_tenant(session, tenant_id) if tenant_id else None
         )
+        if override_tenant is not None and override_tenant.root_tenant_id != user.root_tenant_id:
+            raise CrossTenantAccessError("禁止在其他集团租户下分配角色")
 
         # Anti-escalation check before replacing
         if grantor_user_id and enforce_anti_escalation:

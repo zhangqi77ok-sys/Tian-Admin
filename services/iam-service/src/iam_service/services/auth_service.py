@@ -997,6 +997,13 @@ class AuthService:
             signed_internal_context=signed_ctx,
         )
 
+    async def get_api_key(self, session: AsyncSession, api_key_id: str) -> ApiKey:
+        res = await session.execute(select(ApiKey).where(ApiKey.id == api_key_id))
+        api_key = res.scalar_one_or_none()
+        if api_key is None:
+            raise NotFoundError(f"API key '{api_key_id}' not found.")
+        return api_key
+
     async def revoke_api_key(
         self,
         session: AsyncSession,

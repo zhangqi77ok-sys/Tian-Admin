@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from tian_auth_sdk.context import TenantContext
 
 from iam_service.api.deps import (
     IAMContainer,
+    ensure_permission,
+    ensure_same_root,
     get_actor_id,
     get_container,
     get_optional_actor_ctx,
     get_session,
+    is_platform_superadmin,
     require_actor_ctx,
+    require_permission,
+    service_auth_required,
 )
 from iam_service.exceptions import ValidationError
 from iam_service.schemas.auth import (
@@ -98,10 +103,16 @@ async def change_password(
 @router.post("/kick-out/{user_id}")
 async def kick_out_user(
     user_id: str,
+    ctx: TenantContext | None = Depends(
+        require_permission("iam:user:manage", "iam:governance:manage")
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
     actor_id: str = Depends(get_actor_id),
 ) -> dict[str, int]:
+    if ctx is not None and not is_platform_superadmin(ctx):
+        target = await container.org_service.get_user(session, user_id)
+        ensure_same_root(ctx, target.root_tenant_id, detail="禁止踢下线其他集团用户")
     revoked = await container.auth_service.revoke_sessions(
         session,
         user_id=user_id,
@@ -140,9 +151,19 @@ async def switch_tenant(
 @router.post("/mfa/enroll/{user_id}", response_model=MFAEnrollResponse)
 async def enroll_mfa(
     user_id: str,
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> MFAEnrollResponse:
+    # Enrolling returns the TOTP secret: only the account owner, the platform
+    # super admin, or a user-manager in the same root tenant may do it.
+    if ctx is None:
+        if service_auth_required():
+            raise HTTPException(status_code=401, detail="Authentication required.")
+    elif ctx.user_id != user_id and not is_platform_superadmin(ctx):
+        await ensure_permission(container, session, ctx, "iam:user:manage")
+        target = await container.org_service.get_user(session, user_id)
+        ensure_same_root(ctx, target.root_tenant_id, detail="禁止为其他集团用户重置 MFA")
     return await container.auth_service.enroll_mfa(session, user_id)
 
 
@@ -185,10 +206,23 @@ async def oidc_login(
 @router.post("/api-keys", response_model=ApiKeyCreateResponse, status_code=201)
 async def create_api_key(
     payload: ApiKeyCreateRequest,
+    ctx: TenantContext | None = Depends(
+        require_permission("iam:user:manage", "iam:governance:manage")
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
     actor_id: str = Depends(get_actor_id),
 ) -> ApiKeyCreateResponse:
+    if ctx is not None and not is_platform_superadmin(ctx):
+        tenant = await container.tenant_service.get_tenant(session, payload.tenant_id)
+        ensure_same_root(ctx, tenant.root_tenant_id, detail="禁止为其他集团铸造 API Key")
+        if payload.service_user_id:
+            service_user = await container.org_service.get_user(
+                session, payload.service_user_id
+            )
+            ensure_same_root(
+                ctx, service_user.root_tenant_id, detail="服务账号不属于本集团"
+            )
     return await container.auth_service.create_api_key(session, payload, actor_id=actor_id)
 
 
@@ -204,10 +238,16 @@ async def authenticate_api_key(
 @router.delete("/api-keys/{api_key_id}")
 async def revoke_api_key(
     api_key_id: str,
+    ctx: TenantContext | None = Depends(
+        require_permission("iam:user:manage", "iam:governance:manage")
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
     actor_id: str = Depends(get_actor_id),
 ) -> dict[str, str]:
+    if ctx is not None and not is_platform_superadmin(ctx):
+        existing = await container.auth_service.get_api_key(session, api_key_id)
+        ensure_same_root(ctx, existing.root_tenant_id, detail="禁止吊销其他集团 API Key")
     api_key = await container.auth_service.revoke_api_key(
         session, api_key_id, actor_id=actor_id
     )
