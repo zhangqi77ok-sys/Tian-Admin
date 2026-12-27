@@ -89,6 +89,15 @@ class DataQueryDslTool:
 
     def __init__(self, engine: Any) -> None:
         self._engine = engine
+        summary = ""
+        if hasattr(engine, "ontology") and hasattr(engine.ontology, "export_prompt_summary"):
+            summary = engine.ontology.export_prompt_summary()
+        self.description = (
+            "用于【统计聚合分析】的安全只读 NL2DSL 工具（查具体设备/告警明细列表请优先用 iot.list_devices / iot.list_alarms，"
+            "且不要随意加 status=ONLINE 过滤以免漏掉离线设备）。\n"
+            "仅允许使用以下 Ontology 预定义实体/指标/维度（禁止编造字段名）：\n"
+            f"{summary}"
+        )
 
     async def execute(self, args: dict[str, Any], ctx: ToolExecContext) -> dict[str, Any]:
         compiled, result = await self._engine.execute_dsl(raw_dsl=args, ctx=ctx)

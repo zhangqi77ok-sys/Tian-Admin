@@ -191,7 +191,8 @@ def validate_dsl_query(
     for m in raw_metrics:
         m_name = str(m).strip()
         if m_name not in metric_map:
-            raise DslValidationError(f"实体 {entity_name} 不存在指标: {m_name}")
+            valid = ", ".join(metric_map.keys())
+            raise DslValidationError(f"实体 {entity_name} 不存在指标: {m_name}（合法指标: {valid}）")
         if m_name not in metrics:
             metrics.append(m_name)
 
@@ -202,7 +203,8 @@ def validate_dsl_query(
     for d in raw_dims:
         d_name = str(d).strip()
         if d_name not in dim_map:
-            raise DslValidationError(f"实体 {entity_name} 不存在维度: {d_name}")
+            valid_d = ", ".join(dim_map.keys())
+            raise DslValidationError(f"实体 {entity_name} 不存在维度: {d_name}（合法维度: {valid_d}）")
         if d_name not in dims:
             dims.append(d_name)
 
@@ -216,7 +218,8 @@ def validate_dsl_query(
         f_field = str(f.get("field") or "").strip()
         f_op = str(f.get("op") or "eq").strip().lower()
         if f_field not in dim_map:
-            raise DslValidationError(f"过滤字段不在白名单内: {f_field}")
+            valid_f = ", ".join(k for k, v in dim_map.items() if v.filterable)
+            raise DslValidationError(f"过滤字段不在白名单内: {f_field}（合法过滤字段: {valid_f}）")
         if not dim_map[f_field].filterable:
             raise DslValidationError(f"字段不允许过滤: {f_field}")
         if f_op not in ALLOWED_FILTER_OPS:
