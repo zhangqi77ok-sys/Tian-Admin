@@ -28,11 +28,17 @@ class SqliteSessionLedger:
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        # 内存 seq 缓存：避免每次 append 都执行 SELECT MAX(seq) 查询
+        self._seq_cache: dict[tuple[str, str], int] = {}
         self._init_schema()
 
     def _init_schema(self) -> None:
         with self._lock:
             self._conn.execute("PRAGMA journal_mode=WAL;")
+            self._conn.execute("PRAGMA synchronous=NORMAL;")
+            self._conn.execute("PRAGMA cache_size=-32000;")
+            self._conn.execute("PRAGMA temp_store=MEMORY;")
+            self._conn.execute("PRAGMA busy_timeout=5000;")
             self._conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS ledger_events (
@@ -65,6 +71,9 @@ class SqliteSessionLedger:
                     updated_at REAL NOT NULL
                 )
                 """
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_sessions_tenant_user_upd ON ai_sessions(root_tenant_id, user_id, updated_at DESC)"
             )
             self._conn.execute(
                 """
@@ -100,6 +109,9 @@ class SqliteSessionLedger:
                 )
                 """
             )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_eval_runs_created ON ai_eval_runs(created_at DESC)"
+            )
             self._conn.commit()
 
     # ---- SessionLedger Protocol ----
@@ -115,12 +127,17 @@ class SqliteSessionLedger:
     ) -> LedgerEvent:
         now = datetime.now(UTC)
         payload_json = json.dumps(payload, ensure_ascii=False, default=str)
+        key = (session_id, root_tenant_id)
         with self._lock:
-            row = self._conn.execute(
-                "SELECT COALESCE(MAX(seq), 0) AS max_seq FROM ledger_events WHERE session_id = ? AND root_tenant_id = ?",
-                (session_id, root_tenant_id),
-            ).fetchone()
-            seq = int(row["max_seq"]) + 1 if row else 1
+            if key in self._seq_cache:
+                seq = self._seq_cache[key] + 1
+            else:
+                row = self._conn.execute(
+                    "SELECT COALESCE(MAX(seq), 0) AS max_seq FROM ledger_events WHERE session_id = ? AND root_tenant_id = ?",
+                    (session_id, root_tenant_id),
+                ).fetchone()
+                seq = (int(row["max_seq"]) if row else 0) + 1
+            self._seq_cache[key] = seq
             self._conn.execute(
                 """
                 INSERT INTO ledger_events(session_id, seq, root_tenant_id, event_type, payload_json, trace_id, tokens, created_at)

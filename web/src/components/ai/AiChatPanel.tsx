@@ -417,6 +417,37 @@ export const AiChatPanel: React.FC = () => {
       const decoder = new TextDecoder('utf-8');
       let buffer = '';
       let currentEvent = 'message';
+      // 帧级节流合并（rAF）：将高频 token/reasoning delta 合并为最多 60fps 一次 React 更新，避免全量消息 diff 卡顿
+      let pendingContentDelta = '';
+      let pendingThinkingDelta = '';
+      let rafId: number | null = null;
+      const flushDeltas = () => {
+        if (rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+        if (!pendingContentDelta && !pendingThinkingDelta) return;
+        const cDelta = pendingContentDelta;
+        const tDelta = pendingThinkingDelta;
+        pendingContentDelta = '';
+        pendingThinkingDelta = '';
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantId
+              ? {
+                  ...m,
+                  content: cDelta ? m.content + cDelta : m.content,
+                  thinking: tDelta ? (m.thinking || '') + tDelta : m.thinking,
+                }
+              : m
+          )
+        );
+      };
+      const scheduleFlush = () => {
+        if (rafId === null) {
+          rafId = window.requestAnimationFrame(flushDeltas);
+        }
+      };
 
       while (true) {
         const { done, value } = await reader.read();
@@ -435,20 +466,13 @@ export const AiChatPanel: React.FC = () => {
             try {
               const data = JSON.parse(payloadStr) as Record<string, unknown>;
               if (currentEvent === 'reasoning' && data.delta) {
-                setMessages((prev) =>
-                  prev.map((m) =>
-                    m.id === assistantId
-                      ? { ...m, thinking: (m.thinking || '') + String(data.delta) }
-                      : m
-                  )
-                );
+                pendingThinkingDelta += String(data.delta);
+                scheduleFlush();
               } else if (currentEvent === 'token' && data.delta) {
-                setMessages((prev) =>
-                  prev.map((m) =>
-                    m.id === assistantId ? { ...m, content: m.content + String(data.delta) } : m
-                  )
-                );
+                pendingContentDelta += String(data.delta);
+                scheduleFlush();
               } else if (currentEvent === 'tool_start') {
+                flushDeltas();
                 const callId = String(data.call_id || Date.now());
                 const toolName = String(data.tool || '');
                 setMessages((prev) =>
@@ -462,6 +486,7 @@ export const AiChatPanel: React.FC = () => {
                   )
                 );
               } else if (currentEvent === 'tool_result') {
+                flushDeltas();
                 const callId = String(data.call_id || '');
                 const toolName = String(data.tool || '');
                 const st = String(data.status || 'COMPLETED');
@@ -470,13 +495,22 @@ export const AiChatPanel: React.FC = () => {
                   prev.map((m) => {
                     if (m.id !== assistantId) return m;
                     const steps = [...(m.toolSteps || [])];
-                    const idx = steps.findIndex((s) => (callId && s.id === callId) || s.tool === toolName);
+                    let idx = callId ? steps.findIndex((s) => s.id === callId) : -1;
+                    if (idx < 0) {
+                      for (let i = steps.length - 1; i >= 0; i -= 1) {
+                        if (steps[i].tool === toolName && steps[i].status === 'RUNNING') {
+                          idx = i;
+                          break;
+                        }
+                      }
+                    }
                     if (idx >= 0) steps[idx] = { ...steps[idx], status: st, error: err };
                     else steps.push({ id: callId || `${Date.now()}`, tool: toolName, status: st, error: err });
                     return { ...m, toolSteps: steps };
                   })
                 );
               } else if (currentEvent === 'hitl_paused') {
+                flushDeltas();
                 setMessages((prev) => [
                   ...prev,
                   {
@@ -577,6 +611,7 @@ export const AiChatPanel: React.FC = () => {
                   })
                 );
               } else if (currentEvent === 'done') {
+                flushDeltas();
                 const cites = (data.citations as ChatBubble['citations']) || [];
                 const isMulti = data.mode === 'multi_agent_orchestration';
                 setMessages((prev) =>
@@ -608,6 +643,8 @@ export const AiChatPanel: React.FC = () => {
           }
         }
       }
+      // 流结束后强制 flush 剩余未绘制的 delta，避免末尾几个字丢失
+      flushDeltas();
       // 静默同步最新 Token 计数与会话排序，不破坏当前消息列表
       void refreshSessions();
     } finally {

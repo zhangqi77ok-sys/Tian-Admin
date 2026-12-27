@@ -82,13 +82,15 @@ export const AiEvalPage: React.FC = () => {
     setCases(cRes.data || []);
     const runList = rRes.data || [];
     setRuns(runList);
-    if (runList.length > 0 && !selectedRunId) setSelectedRunId(runList[0].run_id);
+    if (runList.length > 0) {
+      setSelectedRunId((prev) => prev || runList[0].run_id);
+    }
     const provList = pRes.data || [];
     setProviders(provList);
-    if (!providerId && provList.length > 0) {
-      setProviderId((provList.find((p) => p.is_default) || provList[0]).id);
+    if (provList.length > 0) {
+      setProviderId((prev) => prev || (provList.find((p) => p.is_default) || provList[0]).id);
     }
-  }, [providerId, selectedRunId]);
+  }, []);
 
   useEffect(() => {
     void loadAll();

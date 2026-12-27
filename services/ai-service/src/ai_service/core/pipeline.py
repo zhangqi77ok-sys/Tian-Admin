@@ -370,33 +370,34 @@ class AgentPipeline:
             # 确定性自动图表：若工具返回真实 series_by_metric 时序数据，立即下发 chart 事件，不依赖模型手写 JSON
             if exec_status == "COMPLETED" and isinstance(raw, dict) and isinstance(raw.get("series_by_metric"), dict):
                 sbm = raw["series_by_metric"]
-                all_times: list[str] = []
-                for pts in sbm.values():
-                    if isinstance(pts, list):
-                        for pt in pts:
-                            t = str(pt.get("time") or "")
-                            if t and t not in all_times:
-                                all_times.append(t)
-                all_times.sort()
-                series_list: list[dict[str, Any]] = []
+                time_set: set[str] = set()
+                series_maps: list[tuple[str, dict[str, float]]] = []
                 for mk, pts in sbm.items():
                     if not isinstance(pts, list) or not pts:
                         continue
                     val_by_t: dict[str, float] = {}
                     unit = ""
                     for pt in pts:
+                        if not isinstance(pt, dict):
+                            continue
+                        t = str(pt.get("time") or "")
+                        if not t:
+                            continue
                         try:
-                            val_by_t[str(pt.get("time") or "")] = float(pt.get("value"))
+                            val_by_t[t] = float(pt.get("value"))
+                            time_set.add(t)
                             if pt.get("unit"):
                                 unit = str(pt["unit"])
                         except (TypeError, ValueError):
                             continue
-                    if not val_by_t:
-                        continue
-                    label = f"{mk}({unit})" if unit else str(mk)
-                    series_list.append(
-                        {"name": label, "data": [val_by_t.get(t, 0) for t in all_times]}
-                    )
+                    if val_by_t:
+                        label = f"{mk}({unit})" if unit else str(mk)
+                        series_maps.append((label, val_by_t))
+                all_times = sorted(time_set)
+                series_list = [
+                    {"name": label, "data": [val_by_t.get(t, 0) for t in all_times]}
+                    for label, val_by_t in series_maps
+                ]
                 if all_times and series_list:
                     kw = str(raw.get("keyword") or "").strip()
                     chart_spec = {

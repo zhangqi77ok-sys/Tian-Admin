@@ -369,16 +369,19 @@ def build_harness_router(
         .register_tool(DataQueryDslTool(nl2dsl_engine))
         .register_hook(audit_hook)
     )
+    hitl_gate = _DictHitlGate(hitl_tickets, persist_ticket_fn)
     pipeline = AgentPipeline(
         registry=registry,
         ledger=ledger,
-        hitl_gate=_DictHitlGate(hitl_tickets, persist_ticket_fn),
+        hitl_gate=hitl_gate,
     )
 
     providers: dict[str, ProviderRecord] = {}
     sessions: dict[str, SessionRecord] = {}
     # 追踪正在后台执行的流式任务：即使前端刷新页面断开 SSE，任务仍完整跑完并落库，刷新后可无缝恢复看到实时进度
     active_runs: dict[str, dict[str, Any]] = {}
+    # 强引用集合：防止 asyncio 后台任务在无引用时被 GC 意外回收
+    background_tasks: set[Any] = set()
 
     # ---------- AI 智能评测集（预置 5 条覆盖工具/趋势/RAG/NL2DSL/安全的黄金用例） ----------
     default_eval_cases = [
@@ -1138,12 +1141,18 @@ def build_harness_router(
                         elif ev.type == "tool_result":
                             cid = str(ev.data.get("call_id") or "")
                             tname = str(ev.data.get("tool") or "")
-                            for st in run_state_info["tool_steps"]:
-                                if (cid and st["id"] == cid) or st["tool"] == tname:
-                                    st["status"] = str(ev.data.get("status") or "COMPLETED")
-                                    if ev.data.get("error"):
-                                        st["error"] = str(ev.data["error"])
-                                    break
+                            target_st = None
+                            if cid:
+                                target_st = next((st for st in run_state_info["tool_steps"] if st["id"] == cid), None)
+                            if target_st is None:
+                                target_st = next(
+                                    (st for st in reversed(run_state_info["tool_steps"]) if st["tool"] == tname and st["status"] == "RUNNING"),
+                                    None,
+                                )
+                            if target_st is not None:
+                                target_st["status"] = str(ev.data.get("status") or "COMPLETED")
+                                if ev.data.get("error"):
+                                    target_st["error"] = str(ev.data["error"])
                         try:
                             queue.put_nowait((ev.type, ev.data))
                         except Exception:
@@ -1163,8 +1172,10 @@ def build_harness_router(
                     except Exception:
                         pass
 
-            # 独立后台任务运行：浏览器刷新断开 SSE 也不会中止生成与落库
-            _asyncio.create_task(_worker())
+            # 独立后台任务运行（持有强引用防 GC）：浏览器刷新断开 SSE 也不会中止生成与落库
+            task = _asyncio.create_task(_worker())
+            background_tasks.add(task)
+            task.add_done_callback(background_tasks.discard)
 
             try:
                 while True:
@@ -1408,7 +1419,7 @@ def build_harness_router(
     @router.post("/orchestrate")
     async def orchestrate_sse(body: OrchestrateRequest, request: Request) -> StreamingResponse:
         uid, tid, root_tid, bearer, trace_id = _extract_identity(request)
-        prov = _pick_provider(root_tid, body.provider_id)
+        prov = _resolve_provider(root_tid, body.provider_id)
         if prov is None:
             raise HTTPException(status_code=400, detail="尚未配置可用的模型渠道，请先在「模型渠道」中添加并启用。")
 
@@ -1417,6 +1428,7 @@ def build_harness_router(
         if sess is None or sess.root_tenant_id != root_tid:
             sess = SessionRecord(
                 id=session_id,
+                tenant_id=tid,
                 root_tenant_id=root_tid,
                 user_id=uid,
                 title=f"[编排] {body.message.strip()[:28] or '多智能体任务'}",
@@ -1545,45 +1557,48 @@ def build_harness_router(
             enable_thinking=body.enable_thinking,
         )
 
-        results = []
-        for ec in targets:
-            run_sid = f"eval-{uuid.uuid4().hex[:10]}"
-            ctx = ToolExecContext(
-                user_id=uid,
-                tenant_id=tid,
-                root_tenant_id=root_tid,
-                session_id=run_sid,
-                trace_id=f"{trace_id}-{ec.id}",
-                bearer_token=bearer,
-                permissions=frozenset({"*"}),
-            )
-            st = RunState(
-                session_id=run_sid,
-                agent_id="eval-runner",
-                user_input=ec.prompt,
-                ctx=ctx,
-                endpoint=endpoint,
-                enable_rag=True,
-                enabled_tools=None,
-                max_steps=4,
-            )
-            actual_tools: list[str] = []
-            has_chart = False
-            err_msg = ""
-            t0 = time.perf_counter()
-            try:
-                async for ev in pipeline.run(st):
-                    if ev.type == "tool_start" and ev.data.get("tool"):
-                        actual_tools.append(str(ev.data["tool"]))
-                    elif ev.type == "chart":
-                        has_chart = True
-                    elif ev.type == "error":
-                        err_msg = str(ev.data.get("message") or "执行错误")
-            except Exception as exc:
-                err_msg = str(exc)
-            latency_ms = (time.perf_counter() - t0) * 1000.0
-            results.append(
-                score_eval_case(
+        import asyncio as _asyncio
+
+        sem = _asyncio.Semaphore(5)
+
+        async def _run_case(ec: EvalCase):
+            async with sem:
+                run_sid = f"eval-{uuid.uuid4().hex[:10]}"
+                ctx = ToolExecContext(
+                    user_id=uid,
+                    tenant_id=tid,
+                    root_tenant_id=root_tid,
+                    session_id=run_sid,
+                    trace_id=f"{trace_id}-{ec.id}",
+                    bearer_token=bearer,
+                    permissions=frozenset({"*"}),
+                )
+                st = RunState(
+                    session_id=run_sid,
+                    agent_id="eval-runner",
+                    user_input=ec.prompt,
+                    ctx=ctx,
+                    endpoint=endpoint,
+                    enable_rag=True,
+                    enabled_tools=None,
+                    max_steps=4,
+                )
+                actual_tools: list[str] = []
+                has_chart = False
+                err_msg = ""
+                t0 = time.perf_counter()
+                try:
+                    async for ev in pipeline.run(st):
+                        if ev.type == "tool_start" and ev.data.get("tool"):
+                            actual_tools.append(str(ev.data["tool"]))
+                        elif ev.type == "chart":
+                            has_chart = True
+                        elif ev.type == "error":
+                            err_msg = str(ev.data.get("message") or "执行错误")
+                except Exception as exc:
+                    err_msg = str(exc)
+                latency_ms = (time.perf_counter() - t0) * 1000.0
+                return score_eval_case(
                     ec,
                     answer=st.final_text,
                     actual_tools=actual_tools,
@@ -1592,7 +1607,9 @@ def build_harness_router(
                     total_tokens=st.total_tokens,
                     error=err_msg,
                 )
-            )
+
+        # 有界并发执行评测集（总耗时 ≈ 最慢单条用例，而非 N 条串行叠加）
+        results = list(await _asyncio.gather(*(_run_case(ec) for ec in targets)))
 
         summary = summarize_eval_run(
             run_id=str(uuid.uuid4()),

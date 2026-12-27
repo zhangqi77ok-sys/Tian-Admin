@@ -180,27 +180,33 @@ class MultiAgentOrchestrator:
         depth: int,
         max_depth: int,
         sem: asyncio.Semaphore,
-    ) -> SubAgentResult:
+    ) -> tuple[SubAgentResult, list[dict[str, Any]]]:
         """在独立并发槽位、硬超时与最小权限沙箱内运行单个子 Agent。"""
         if depth >= max_depth:
-            return SubAgentResult(
-                agent_id=spec.id,
-                agent_name=spec.name,
-                task=task_text,
-                status="ERROR",
-                summary="",
-                is_dynamic=spec.is_dynamic,
-                error=f"超出最大子 Agent 嵌套深度 ({max_depth})",
+            return (
+                SubAgentResult(
+                    agent_id=spec.id,
+                    agent_name=spec.name,
+                    task=task_text,
+                    status="ERROR",
+                    summary="",
+                    is_dynamic=spec.is_dynamic,
+                    error=f"超出最大子 Agent 嵌套深度 ({max_depth})",
+                ),
+                [],
             )
         if remaining_budget < 200:
-            return SubAgentResult(
-                agent_id=spec.id,
-                agent_name=spec.name,
-                task=task_text,
-                status="BUDGET_EXCEEDED",
-                summary="",
-                is_dynamic=spec.is_dynamic,
-                error="共享 Token 预算已耗尽",
+            return (
+                SubAgentResult(
+                    agent_id=spec.id,
+                    agent_name=spec.name,
+                    task=task_text,
+                    status="BUDGET_EXCEEDED",
+                    summary="",
+                    is_dynamic=spec.is_dynamic,
+                    error="共享 Token 预算已耗尽",
+                ),
+                [],
             )
 
         async with sem:
@@ -226,49 +232,60 @@ class MultiAgentOrchestrator:
                 max_agent_depth=max_depth,
                 messages=[{"role": "system", "content": spec.system_prompt}],
             )
+            sub_charts: list[dict[str, Any]] = []
 
             async def _collect() -> None:
-                async for _ in self.pipeline.run(sub_state):
-                    pass
+                async for ev in self.pipeline.run(sub_state):
+                    if ev.type == "chart":
+                        sub_charts.append(ev.data)
 
             try:
                 await asyncio.wait_for(_collect(), timeout=spec.timeout_seconds)
                 raw_summary = sub_state.final_text or "（子 Agent 未产生文本结论）"
                 _, wrapped = sanitize_tool_output(f"subagent:{spec.id}", {"summary": raw_summary})
-                return SubAgentResult(
-                    agent_id=spec.id,
-                    agent_name=spec.name,
-                    task=task_text,
-                    status="COMPLETED",
-                    summary=wrapped,
-                    tokens_used=sub_state.total_tokens,
-                    steps_used=sub_state.step,
-                    citations=list(sub_state.rag_citations),
-                    is_dynamic=spec.is_dynamic,
+                return (
+                    SubAgentResult(
+                        agent_id=spec.id,
+                        agent_name=spec.name,
+                        task=task_text,
+                        status="COMPLETED",
+                        summary=wrapped,
+                        tokens_used=sub_state.total_tokens,
+                        steps_used=sub_state.step,
+                        citations=list(sub_state.rag_citations),
+                        is_dynamic=spec.is_dynamic,
+                    ),
+                    sub_charts,
                 )
             except TimeoutError:
-                return SubAgentResult(
-                    agent_id=spec.id,
-                    agent_name=spec.name,
-                    task=task_text,
-                    status="TIMEOUT",
-                    summary="",
-                    tokens_used=sub_state.total_tokens,
-                    steps_used=sub_state.step,
-                    is_dynamic=spec.is_dynamic,
-                    error=f"子 Agent 执行超时 ({spec.timeout_seconds}s)",
+                return (
+                    SubAgentResult(
+                        agent_id=spec.id,
+                        agent_name=spec.name,
+                        task=task_text,
+                        status="TIMEOUT",
+                        summary="",
+                        tokens_used=sub_state.total_tokens,
+                        steps_used=sub_state.step,
+                        is_dynamic=spec.is_dynamic,
+                        error=f"子 Agent 执行超时 ({spec.timeout_seconds}s)",
+                    ),
+                    sub_charts,
                 )
             except Exception as exc:
-                return SubAgentResult(
-                    agent_id=spec.id,
-                    agent_name=spec.name,
-                    task=task_text,
-                    status="ERROR",
-                    summary="",
-                    tokens_used=sub_state.total_tokens,
-                    steps_used=sub_state.step,
-                    is_dynamic=spec.is_dynamic,
-                    error=f"子 Agent 执行异常: {exc}",
+                return (
+                    SubAgentResult(
+                        agent_id=spec.id,
+                        agent_name=spec.name,
+                        task=task_text,
+                        status="ERROR",
+                        summary="",
+                        tokens_used=sub_state.total_tokens,
+                        steps_used=sub_state.step,
+                        is_dynamic=spec.is_dynamic,
+                        error=f"子 Agent 执行异常: {exc}",
+                    ),
+                    sub_charts,
                 )
 
     async def run(
@@ -306,6 +323,7 @@ class MultiAgentOrchestrator:
         history: list[dict[str, Any]] = []
         all_results: list[SubAgentResult] = []
         all_citations: list[dict[str, Any]] = []
+        all_charts: list[dict[str, Any]] = []
         tokens_used = 0
         spawned_count = 0
         final_answer = ""
@@ -425,28 +443,33 @@ class MultiAgentOrchestrator:
                 final_answer = thought or "未生成有效的可执行子任务。"
                 break
 
-            # 并行执行本轮子 Agent
+            # 并行执行本轮子 Agent，使用 as_completed 让每个子 Agent 完成即刻推送（不等最慢的）
             remaining = max(0, total_token_budget - tokens_used)
-            coros = [
-                self._run_single_subagent(
-                    spec=spec,
-                    task_text=task_text,
-                    parent_ctx=ctx,
-                    endpoint=endpoint,
-                    session_id=session_id,
-                    remaining_budget=remaining // max(1, len(scheduled)),
-                    depth=0,
-                    max_depth=max_agent_depth,
-                    sem=sem,
+            tasks = [
+                asyncio.create_task(
+                    self._run_single_subagent(
+                        spec=spec,
+                        task_text=task_text,
+                        parent_ctx=ctx,
+                        endpoint=endpoint,
+                        session_id=session_id,
+                        remaining_budget=remaining // max(1, len(scheduled)),
+                        depth=0,
+                        max_depth=max_agent_depth,
+                        sem=sem,
+                    )
                 )
                 for spec, task_text in scheduled
             ]
-            batch_results = await asyncio.gather(*coros)
 
-            for res in batch_results:
+            for fut in asyncio.as_completed(tasks):
+                res, sub_charts = await fut
                 tokens_used += res.tokens_used
                 all_results.append(res)
                 all_citations.extend(res.citations)
+                for ch_spec in sub_charts:
+                    all_charts.append(ch_spec)
+                    yield PipelineEvent(type="chart", data=ch_spec)
                 await self.ledger.append(
                     session_id=session_id,
                     root_tenant_id=ctx.root_tenant_id,
@@ -487,13 +510,19 @@ class MultiAgentOrchestrator:
                     parts.append(f"\n### {r.agent_name}（{r.status}）\n{r.summary or r.error}")
                 final_answer = "\n".join(parts)
 
-        if final_answer:
-            yield PipelineEvent(type="token", data={"delta": final_answer})
+        if final_answer or all_charts:
+            if final_answer:
+                yield PipelineEvent(type="token", data={"delta": final_answer})
             await self.ledger.append(
                 session_id=session_id,
                 root_tenant_id=ctx.root_tenant_id,
                 event_type=EventType.ASSISTANT_MESSAGE,
-                payload={"content": final_answer, "citations": all_citations, "subagent_count": len(all_results)},
+                payload={
+                    "content": final_answer,
+                    "citations": all_citations,
+                    "charts": all_charts,
+                    "subagent_count": len(all_results),
+                },
                 trace_id=ctx.trace_id,
             )
 
