@@ -363,6 +363,8 @@ def build_harness_router(
         for pd in sqlite_store.load_all_providers():
             providers[pd["id"]] = ProviderRecord(**pd)
         for sd in sqlite_store.load_all_sessions():
+            # 兼容旧表结构缺少 tenant_id 字段的情况，避免重启加载崩溃
+            sd.setdefault("tenant_id", sd.get("root_tenant_id") or "default")
             sessions[sd["id"]] = SessionRecord(**sd)
 
     def _persist_provider(rec: ProviderRecord) -> None:

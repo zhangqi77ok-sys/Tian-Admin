@@ -747,5 +747,21 @@ async def test_sqlite_ledger_persists_across_restart(tmp_path: Path) -> None:
     # 强租户隔离：其他租户读不到
     assert await store2.list_events(session_id="sess-1", root_tenant_id="group-b") == []
 
+    # 回归测试：模拟带历史会话的 SQLite 重启加载 build_harness_router 不得报缺 tenant_id
+    import os
+
+    from ai_service.api.harness_router import build_harness_router
+
+    old_db = os.environ.get("AI_DB_PATH")
+    os.environ["AI_DB_PATH"] = db_file
+    try:
+        router, _ = build_harness_router(hitl_tickets={})
+        assert router is not None
+    finally:
+        if old_db is None:
+            os.environ.pop("AI_DB_PATH", None)
+        else:
+            os.environ["AI_DB_PATH"] = old_db
+
 
 
