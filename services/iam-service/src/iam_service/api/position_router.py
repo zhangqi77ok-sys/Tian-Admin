@@ -4,8 +4,17 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
+from tian_auth_sdk.context import TenantContext
 
-from iam_service.api.deps import IAMContainer, get_container, get_session
+from iam_service.api.deps import (
+    IAMContainer,
+    ensure_same_root,
+    get_container,
+    get_session,
+    is_platform_superadmin,
+    require_permission,
+)
+from iam_service.exceptions import ForbiddenError
 from iam_service.schemas.org import UserOut
 from iam_service.schemas.system import (
     PositionCreate,
@@ -42,9 +51,18 @@ async def list_positions(
 @router.post("/positions", response_model=PositionOut, status_code=201)
 async def create_position(
     payload: PositionCreate,
+    ctx: TenantContext | None = Depends(
+        require_permission(
+            "iam:position:create", "iam:position:manage", "iam:org:manage"
+        )
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> PositionOut:
+    # 非平台管理员只能在本集团内建岗位
+    if ctx is not None and not is_platform_superadmin(ctx):
+        tenant = await container.tenant_service.get_tenant(session, payload.tenant_id)
+        ensure_same_root(ctx, tenant.root_tenant_id, detail="禁止在其他集团创建岗位")
     pos = await container.position_service.create_position(session, payload)
     dict_map = await container.dict_service.get_dict_map(session)
     item = PositionOut.model_validate(pos)
@@ -58,9 +76,17 @@ async def create_position(
 async def update_position(
     position_id: str,
     payload: PositionUpdate,
+    ctx: TenantContext | None = Depends(
+        require_permission(
+            "iam:position:update", "iam:position:manage", "iam:org:manage"
+        )
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> PositionOut:
+    if ctx is not None and not is_platform_superadmin(ctx):
+        target = await container.position_service.get_position(session, position_id)
+        ensure_same_root(ctx, target.root_tenant_id, detail="禁止修改其他集团岗位")
     pos = await container.position_service.update_position(session, position_id, payload)
     dict_map = await container.dict_service.get_dict_map(session)
     item = PositionOut.model_validate(pos)
@@ -73,9 +99,17 @@ async def update_position(
 @router.delete("/positions/{position_id}")
 async def delete_position(
     position_id: str,
+    ctx: TenantContext | None = Depends(
+        require_permission(
+            "iam:position:delete", "iam:position:manage", "iam:org:manage"
+        )
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> dict[str, str]:
+    if ctx is not None and not is_platform_superadmin(ctx):
+        target = await container.position_service.get_position(session, position_id)
+        ensure_same_root(ctx, target.root_tenant_id, detail="禁止删除其他集团岗位")
     await container.position_service.delete_position(session, position_id)
     return {"id": position_id, "status": "DELETED"}
 
@@ -84,9 +118,23 @@ async def delete_position(
 async def update_user_positions(
     user_id: str,
     payload: UserPositionsUpdate,
+    ctx: TenantContext | None = Depends(
+        require_permission(
+            "iam:position:update",
+            "iam:position:manage",
+            "iam:org:manage",
+            "iam:user:manage",
+        )
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> UserOut:
+    # 岗位绑定禁止自助变更、跨集团操作或动平台超管
+    if ctx is not None and not is_platform_superadmin(ctx):
+        target = await container.org_service.get_user(session, user_id)
+        if target.is_super_admin or target.username == "admin":
+            raise ForbiddenError("禁止修改平台超级管理员岗位")
+        ensure_same_root(ctx, target.root_tenant_id, detail="禁止修改其他集团用户岗位")
     pos_ids, pos_names = await container.position_service.set_user_positions(
         session, user_id, payload.position_ids
     )

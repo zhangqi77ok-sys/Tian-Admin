@@ -163,6 +163,15 @@ class OrgService:
         )
         return dept
 
+    async def get_department(self, session: AsyncSession, dept_id: str) -> Department:
+        """按 id 取部门，不存在则抛 NotFoundError（供路由层做跨集团守卫）。"""
+        dept = (
+            await session.execute(select(Department).where(Department.id == dept_id))
+        ).scalar_one_or_none()
+        if dept is None:
+            raise NotFoundError(f"Department '{dept_id}' not found.")
+        return dept
+
     async def list_departments(self, session: AsyncSession, tenant_id: str) -> list[Department]:
         res = await session.execute(
             select(Department)
@@ -374,6 +383,15 @@ class OrgService:
                 "risk_grade": site.risk_grade,
             },
         )
+        return site
+
+    async def get_site_grid(self, session: AsyncSession, grid_id: str) -> SiteGrid:
+        """按 id 取安全网格，不存在则抛 NotFoundError（供路由层做跨集团守卫）。"""
+        site = (
+            await session.execute(select(SiteGrid).where(SiteGrid.id == grid_id))
+        ).scalar_one_or_none()
+        if site is None:
+            raise NotFoundError(f"SiteGrid '{grid_id}' not found.")
         return site
 
     async def list_site_grids(self, session: AsyncSession, tenant_id: str) -> list[SiteGrid]:

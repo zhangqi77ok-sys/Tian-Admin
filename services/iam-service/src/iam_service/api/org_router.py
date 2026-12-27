@@ -39,10 +39,17 @@ router = APIRouter(prefix="/api/v1", tags=["organization"])
 @router.post("/departments", response_model=DepartmentOut, status_code=201)
 async def create_department(
     payload: DepartmentCreate,
+    ctx: TenantContext | None = Depends(
+        require_permission("iam:dept:create", "iam:org:manage")
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
     actor_id: str = Depends(get_actor_id),
 ) -> DepartmentOut:
+    # 非平台管理员只能在本集团内建部门
+    if ctx is not None and not is_platform_superadmin(ctx):
+        tenant = await container.tenant_service.get_tenant(session, payload.tenant_id)
+        ensure_same_root(ctx, tenant.root_tenant_id, detail="禁止在其他集团创建部门")
     dept = await container.org_service.create_department(session, payload, actor_id=actor_id)
     return DepartmentOut.model_validate(dept)
 
@@ -71,10 +78,16 @@ async def resolve_department_subtree(
 async def update_department(
     dept_id: str,
     payload: DepartmentUpdate,
+    ctx: TenantContext | None = Depends(
+        require_permission("iam:dept:update", "iam:org:manage")
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
     actor_id: str = Depends(get_actor_id),
 ) -> DepartmentOut:
+    if ctx is not None and not is_platform_superadmin(ctx):
+        target = await container.org_service.get_department(session, dept_id)
+        ensure_same_root(ctx, target.root_tenant_id, detail="禁止修改其他集团部门")
     dept = await container.org_service.update_department(
         session, dept_id, payload, actor_id=actor_id
     )
@@ -84,10 +97,16 @@ async def update_department(
 @router.delete("/departments/{dept_id}")
 async def delete_department(
     dept_id: str,
+    ctx: TenantContext | None = Depends(
+        require_permission("iam:dept:delete", "iam:org:manage")
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
     actor_id: str = Depends(get_actor_id),
 ) -> dict[str, str]:
+    if ctx is not None and not is_platform_superadmin(ctx):
+        target = await container.org_service.get_department(session, dept_id)
+        ensure_same_root(ctx, target.root_tenant_id, detail="禁止删除其他集团部门")
     await container.org_service.delete_department(session, dept_id, actor_id=actor_id)
     return {"id": dept_id, "status": "DELETED"}
 
@@ -95,10 +114,17 @@ async def delete_department(
 @router.post("/site-grids", response_model=SiteGridOut, status_code=201)
 async def create_site_grid(
     payload: SiteGridCreate,
+    ctx: TenantContext | None = Depends(
+        require_permission("iam:site_grid:create", "iam:org:manage")
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
     actor_id: str = Depends(get_actor_id),
 ) -> SiteGridOut:
+    # 非平台管理员只能在本集团内建安全网格
+    if ctx is not None and not is_platform_superadmin(ctx):
+        tenant = await container.tenant_service.get_tenant(session, payload.tenant_id)
+        ensure_same_root(ctx, tenant.root_tenant_id, detail="禁止在其他集团创建安全网格")
     site = await container.org_service.create_site_grid(session, payload, actor_id=actor_id)
     return SiteGridOut.model_validate(site)
 
@@ -127,10 +153,16 @@ async def resolve_site_grid_subtree(
 async def update_site_grid(
     grid_id: str,
     payload: SiteGridUpdate,
+    ctx: TenantContext | None = Depends(
+        require_permission("iam:site_grid:update", "iam:org:manage")
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
     actor_id: str = Depends(get_actor_id),
 ) -> SiteGridOut:
+    if ctx is not None and not is_platform_superadmin(ctx):
+        target = await container.org_service.get_site_grid(session, grid_id)
+        ensure_same_root(ctx, target.root_tenant_id, detail="禁止修改其他集团安全网格")
     site = await container.org_service.update_site_grid(
         session, grid_id, payload, actor_id=actor_id
     )
@@ -140,10 +172,16 @@ async def update_site_grid(
 @router.delete("/site-grids/{grid_id}")
 async def delete_site_grid(
     grid_id: str,
+    ctx: TenantContext | None = Depends(
+        require_permission("iam:site_grid:delete", "iam:org:manage")
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
     actor_id: str = Depends(get_actor_id),
 ) -> dict[str, str]:
+    if ctx is not None and not is_platform_superadmin(ctx):
+        target = await container.org_service.get_site_grid(session, grid_id)
+        ensure_same_root(ctx, target.root_tenant_id, detail="禁止删除其他集团安全网格")
     await container.org_service.delete_site_grid(session, grid_id, actor_id=actor_id)
     return {"id": grid_id, "status": "DELETED"}
 
@@ -328,10 +366,19 @@ async def update_user_roles(
 async def update_user_certs(
     user_id: str,
     payload: UserCertUpdate,
+    ctx: TenantContext | None = Depends(
+        require_permission("iam:qual:update", "iam:qual:manage", "iam:user:manage")
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
     actor_id: str = Depends(get_actor_id),
 ) -> UserOut:
+    # 安全证书是 ABAC 资质依据，禁止自助伪造、跨集团篡改或动平台超管
+    if ctx is not None and not is_platform_superadmin(ctx):
+        target = await container.org_service.get_user(session, user_id)
+        if target.is_super_admin or target.username == "admin":
+            raise ForbiddenError("禁止修改平台超级管理员证书")
+        ensure_same_root(ctx, target.root_tenant_id, detail="禁止修改其他集团用户证书")
     user = await container.org_service.update_user_certs(
         session, user_id, payload, actor_id=actor_id
     )
