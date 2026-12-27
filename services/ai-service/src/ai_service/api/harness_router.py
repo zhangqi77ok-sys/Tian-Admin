@@ -35,6 +35,7 @@ from ai_service.core.parsing import DocumentParserRegistry
 from ai_service.core.pipeline import AgentPipeline
 from ai_service.core.registry import HarnessRegistry
 from ai_service.core.security import validate_outbound_url
+from ai_service.plugins.context_intent import SemanticIntentProvider
 from ai_service.plugins.context_rag import RagContextProvider
 from ai_service.plugins.context_system import SystemInstructionProvider
 from ai_service.plugins.hooks_audit import InMemoryAuditHook
@@ -360,6 +361,7 @@ def build_harness_router(
         .register_retriever(retriever)
         .register_query_engine(nl2dsl_engine)
         .register_context(SystemInstructionProvider())
+        .register_context(SemanticIntentProvider())
         .register_context(RagContextProvider(retriever))
         .register_tool(IotListDevicesTool())
         .register_tool(IotListAlarmsTool())

@@ -182,6 +182,34 @@ class AgentPipeline:
         state.final_text = "\n".join(t for t in assistant_texts if t).strip()
         auto_charts = list(state.extras.get("auto_charts") or [])
 
+        # 语义纠偏确定性补全：若意图明确需要趋势图且模型本轮仅查了设备列表漏调了 iot.list_telemetry，
+        # 在严格经过 OBO 鉴权 + 清洗 + 账本审计的前提下，自动补查一次实时遥测并下发趋势图（零额外 LLM 耗时）
+        sem_intent = state.extras.get("semantic_intent")
+        if (
+            sem_intent is not None
+            and getattr(sem_intent, "wants_chart", False)
+            and not auto_charts
+            and "iot.list_telemetry" in getattr(sem_intent, "recommended_tools", ())
+            and not state.halted_reason
+        ):
+            tel_tool = self.registry.get_tool("iot.list_telemetry")
+            if tel_tool is not None and (state.enabled_tools is None or "iot.list_telemetry" in state.enabled_tools):
+                allowed, _ = check_obo_permission(state.ctx, tel_tool)
+                if allowed:
+                    tel_args: dict[str, Any] = {"page_size": 60}
+                    if getattr(sem_intent, "device_code", None):
+                        tel_args["keyword"] = sem_intent.device_code
+                    if make_call_signature("iot.list_telemetry", tel_args) not in state.seen_call_signatures:
+                        comp_call = WireToolCall(
+                            call_id=f"auto-tel-{state.step}",
+                            name="iot.list_telemetry",
+                            arguments_raw=json.dumps(tel_args, ensure_ascii=False),
+                        )
+                        _, comp_events = await self._handle_tool_calls([comp_call], state)
+                        for ev in comp_events:
+                            yield ev
+                        auto_charts = list(state.extras.get("auto_charts") or [])
+
         # 防断流兜底：若模型返回空文本（如上游提前结束或工具结果过长），明确补写状态说明并推送 token，绝不出现“空白断掉”
         if not state.final_text:
             if auto_charts:
