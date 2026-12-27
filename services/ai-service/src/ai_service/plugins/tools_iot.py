@@ -11,10 +11,16 @@ from ai_service.core.contracts import ToolExecContext
 
 
 def _build_forward_headers(ctx: ToolExecContext) -> dict[str, str]:
-    """构造零信任下游透传请求头：严禁使用超管凭证替代当前用户。"""
-    headers = {"X-Trace-Id": ctx.trace_id, "X-Tenant-Id": ctx.tenant_id}
+    """构造零信任下游透传请求头：严禁使用超管凭证替代当前用户。
+
+    注意：携带 Bearer JWT 时由下游服务直接解析令牌中的租户/超管作用域，
+    避免额外透传 X-Tenant-Id 误将平台超管锁定在默认租户而查不到其他租户设备。
+    """
+    headers = {"X-Trace-Id": ctx.trace_id}
     if ctx.bearer_token:
         headers["Authorization"] = f"Bearer {ctx.bearer_token}"
+    elif ctx.tenant_id:
+        headers["X-Tenant-Id"] = ctx.tenant_id
     return headers
 
 
@@ -41,8 +47,9 @@ class IotListDevicesTool:
         params = {"page": 1, "page_size": int(args.get("page_size") or 10)}
         if args.get("keyword"):
             params["keyword"] = str(args["keyword"])
-        if args.get("status"):
-            params["status"] = str(args["status"])
+        raw_status = str(args.get("status") or "").strip().upper()
+        if raw_status and raw_status != "ALL":
+            params["status"] = raw_status
         async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
             resp = await client.get(
                 f"{self._base_url}/api/v1/iot/devices",
