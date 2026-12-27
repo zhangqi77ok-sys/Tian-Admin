@@ -358,6 +358,8 @@ def build_harness_router(
 
     providers: dict[str, ProviderRecord] = {}
     sessions: dict[str, SessionRecord] = {}
+    # 追踪正在后台执行的流式任务：即使前端刷新页面断开 SSE，任务仍完整跑完并落库，刷新后可无缝恢复看到实时进度
+    active_runs: dict[str, dict[str, Any]] = {}
 
     # 启动时从 SQLite 持久化层恢复所有已保存的模型渠道与会话（容器重启不丢数据）
     if sqlite_store is not None:
@@ -867,6 +869,85 @@ def build_harness_router(
         if sess is None or sess.root_tenant_id != root_tid or sess.user_id != uid:
             raise HTTPException(status_code=404, detail="会话不存在")
         events = await ledger.list_events(session_id=session_id, root_tenant_id=root_tid)
+        out = [
+            {
+                "seq": e.seq,
+                "event_type": e.event_type.value,
+                "payload": e.payload,
+                "tokens": e.tokens,
+                "trace_id": e.trace_id,
+                "created_at": e.created_at.isoformat(),
+            }
+            for e in events
+        ]
+        # 若当前会话仍在后台流式生成中，附带临时状态供刷新后的前端无缝恢复显示
+        run_info = active_runs.get(session_id)
+        if run_info is not None:
+            out.append(
+                {
+                    "seq": (out[-1]["seq"] + 1) if out else 1,
+                    "event_type": "IN_FLIGHT_ASSISTANT",
+                    "payload": {
+                        "content": str(run_info.get("partial_text") or ""),
+                        "tool_steps": list(run_info.get("tool_steps") or []),
+                        "thinking": str(run_info.get("thinking") or ""),
+                    },
+                    "tokens": 0,
+                    "trace_id": str(run_info.get("trace_id") or ""),
+                    "created_at": "",
+                }
+            )
+        return out
+
+    # ---------- 管理端：对话历史分页审计 ----------
+    @router.get("/admin/sessions")
+    async def list_admin_sessions(
+        request: Request,
+        page: int = 1,
+        page_size: int = 20,
+        keyword: str = "",
+    ) -> dict[str, Any]:
+        _, _, root_tid, _, _ = _extract_identity(request)
+        kw = keyword.strip().lower()
+        rows = [s for s in sessions.values() if s.root_tenant_id == root_tid]
+        if kw:
+            rows = [
+                s
+                for s in rows
+                if kw in s.title.lower() or kw in s.user_id.lower() or kw in s.id.lower()
+            ]
+        rows.sort(key=lambda s: s.updated_at, reverse=True)
+        total = len(rows)
+        safe_ps = max(1, min(int(page_size), 100))
+        safe_page = max(1, int(page))
+        start = (safe_page - 1) * safe_ps
+        sliced = rows[start : start + safe_ps]
+        return {
+            "total": total,
+            "page": safe_page,
+            "page_size": safe_ps,
+            "items": [
+                {
+                    "id": s.id,
+                    "title": s.title,
+                    "user_id": s.user_id,
+                    "provider_id": s.provider_id,
+                    "enable_rag": s.enable_rag,
+                    "total_tokens": s.total_tokens,
+                    "is_running": s.id in active_runs,
+                    "updated_at": s.updated_at,
+                }
+                for s in sliced
+            ],
+        }
+
+    @router.get("/admin/sessions/{session_id}/events")
+    async def get_admin_session_events(session_id: str, request: Request) -> list[dict[str, Any]]:
+        _, _, root_tid, _, _ = _extract_identity(request)
+        sess = sessions.get(session_id)
+        if sess is None or sess.root_tenant_id != root_tid:
+            raise HTTPException(status_code=404, detail="会话不存在")
+        events = await ledger.list_events(session_id=session_id, root_tenant_id=root_tid, limit=500)
         return [
             {
                 "seq": e.seq,
@@ -938,14 +1019,69 @@ def build_harness_router(
         )
 
         async def _sse_gen():
+            import asyncio as _asyncio
+
+            queue: _asyncio.Queue[tuple[str, dict[str, Any]] | None] = _asyncio.Queue()
+            run_state_info: dict[str, Any] = {
+                "partial_text": "",
+                "thinking": "",
+                "tool_steps": [],
+                "trace_id": trace_id,
+            }
+            active_runs[session_id] = run_state_info
+
+            async def _worker() -> None:
+                try:
+                    async for ev in pipeline.run(state):
+                        if ev.type == "token" and ev.data.get("delta"):
+                            run_state_info["partial_text"] += str(ev.data["delta"])
+                        elif ev.type == "reasoning" and ev.data.get("delta"):
+                            run_state_info["thinking"] += str(ev.data["delta"])
+                        elif ev.type == "tool_start":
+                            run_state_info["tool_steps"].append(
+                                {"id": str(ev.data.get("call_id") or ""), "tool": str(ev.data.get("tool") or ""), "status": "RUNNING"}
+                            )
+                        elif ev.type == "tool_result":
+                            cid = str(ev.data.get("call_id") or "")
+                            tname = str(ev.data.get("tool") or "")
+                            for st in run_state_info["tool_steps"]:
+                                if (cid and st["id"] == cid) or st["tool"] == tname:
+                                    st["status"] = str(ev.data.get("status") or "COMPLETED")
+                                    if ev.data.get("error"):
+                                        st["error"] = str(ev.data["error"])
+                                    break
+                        try:
+                            queue.put_nowait((ev.type, ev.data))
+                        except Exception:
+                            pass
+                    sess.total_tokens += state.total_tokens
+                    sess.updated_at = time.time()
+                    _persist_session(sess)
+                except Exception as exc:
+                    try:
+                        queue.put_nowait(("error", {"message": str(exc)}))
+                    except Exception:
+                        pass
+                finally:
+                    active_runs.pop(session_id, None)
+                    try:
+                        queue.put_nowait(None)
+                    except Exception:
+                        pass
+
+            # 独立后台任务运行：浏览器刷新断开 SSE 也不会中止生成与落库
+            _asyncio.create_task(_worker())
+
             try:
-                async for ev in pipeline.run(state):
-                    yield f"event: {ev.type}\ndata: {json.dumps(ev.data, ensure_ascii=False)}\n\n"
-                sess.total_tokens += state.total_tokens
-                sess.updated_at = time.time()
-                _persist_session(sess)
-            except Exception as exc:
-                yield f"event: error\ndata: {json.dumps({'message': str(exc)}, ensure_ascii=False)}\n\n"
+                while True:
+                    item = await queue.get()
+                    if item is None:
+                        break
+                    ev_type, ev_data = item
+                    yield f"event: {ev_type}\ndata: {json.dumps(ev_data, ensure_ascii=False)}\n\n"
+            except (_asyncio.CancelledError, GeneratorExit):
+                # 客户端刷新/断连时静默退出读取，后台 _worker 会继续跑完并持久化
+                return
 
         return StreamingResponse(
             _sse_gen(),

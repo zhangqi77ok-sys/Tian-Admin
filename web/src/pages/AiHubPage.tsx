@@ -1,17 +1,18 @@
 import React, { useState } from 'react';
-import { BookOpen, Database, FileCode2, Settings2, Wrench } from 'lucide-react';
+import { BookOpen, Database, FileCode2, History, Settings2, Wrench } from 'lucide-react';
 import { AiFormGenPanel } from '../components/ai/AiFormGenPanel';
+import { AiHistoryPanel } from '../components/ai/AiHistoryPanel';
 import { AiKnowledgePanel } from '../components/ai/AiKnowledgePanel';
 import { AiOntologyPanel } from '../components/ai/AiOntologyPanel';
 import { AiProviderPanel } from '../components/ai/AiProviderPanel';
 import { AiToolsPanel } from '../components/ai/AiToolsPanel';
 
 /**
- * 管理员专属「AI 智能中枢」配置台（模型渠道 / 工具与 Skill·MCP / 知识库 / Ontology·NL2DSL / 表单生成）。
+ * 管理员专属「AI 智能中枢」配置台（模型渠道 / 工具与 Skill·MCP / 知识库 / Ontology·NL2DSL / 表单生成 / 对话历史）。
  * 普通用户对话请使用独立菜单「AI 智能助手」。
  */
 export const AiHubPage: React.FC = () => {
-  const [tab, setTab] = useState<'providers' | 'tools' | 'rag' | 'ontology' | 'formgen'>('providers');
+  const [tab, setTab] = useState<'providers' | 'tools' | 'rag' | 'ontology' | 'formgen' | 'history'>('providers');
 
   return (
     <div className="space-y-4">
@@ -69,6 +70,16 @@ export const AiHubPage: React.FC = () => {
               <FileCode2 className="mr-1 inline h-3.5 w-3.5" />
               表单生成
             </button>
+            <button
+              type="button"
+              role="tab"
+              data-active={tab === 'history'}
+              className="tian-seg-btn"
+              onClick={() => setTab('history')}
+            >
+              <History className="mr-1 inline h-3.5 w-3.5" />
+              对话历史
+            </button>
           </div>
         </div>
       </div>
@@ -78,6 +89,7 @@ export const AiHubPage: React.FC = () => {
       {tab === 'rag' && <AiKnowledgePanel />}
       {tab === 'ontology' && <AiOntologyPanel />}
       {tab === 'formgen' && <AiFormGenPanel />}
+      {tab === 'history' && <AiHistoryPanel />}
     </div>
   );
 };

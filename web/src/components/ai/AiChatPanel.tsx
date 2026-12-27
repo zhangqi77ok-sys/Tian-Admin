@@ -186,6 +186,7 @@ export const AiChatPanel: React.FC = () => {
     const bubbles: ChatBubble[] = [];
     let pendingToolSteps: ToolStep[] = [];
     let pendingOrchSteps: OrchestrationStep[] = [];
+    let hasInFlight = false;
 
     const flushPendingAsAssistant = (fallbackContent: string, seqKey: string | number) => {
       if (pendingToolSteps.length > 0 || pendingOrchSteps.length > 0) {
@@ -247,6 +248,21 @@ export const AiChatPanel: React.FC = () => {
         });
         pendingToolSteps = [];
         pendingOrchSteps = [];
+      } else if (ev.event_type === 'IN_FLIGHT_ASSISTANT') {
+        const steps = Array.isArray(ev.payload.tool_steps)
+          ? (ev.payload.tool_steps as ToolStep[])
+          : undefined;
+        bubbles.push({
+          id: `inflight-${ev.seq}`,
+          role: 'assistant',
+          content: String(ev.payload.content || ''),
+          thinking: ev.payload.thinking ? String(ev.payload.thinking) : undefined,
+          toolSteps: steps && steps.length > 0 ? steps : undefined,
+          meta: '正在后台生成中…（刷新不中断）',
+        });
+        pendingToolSteps = [];
+        pendingOrchSteps = [];
+        hasInFlight = true;
       } else if (ev.event_type === 'HITL_PAUSED') {
         bubbles.push({
           id: `h-${ev.seq}`,
@@ -257,8 +273,18 @@ export const AiChatPanel: React.FC = () => {
         });
       }
     }
-    flushPendingAsAssistant('（本轮执行已中断，以上为已完成的步骤记录）', 'tail');
+    if (!hasInFlight) {
+      flushPendingAsAssistant('（本轮执行已中断，以上为已完成的步骤记录）', 'tail');
+    }
     setMessages(bubbles);
+    // 若后端仍在后台生成，1.5s 后自动继续同步，直到完整落库
+    if (hasInFlight) {
+      window.setTimeout(() => {
+        if (activeIdRef.current === sid && !streamingRef.current) {
+          void loadEvents(sid);
+        }
+      }, 1500);
+    }
   }, []);
 
   useEffect(() => {
