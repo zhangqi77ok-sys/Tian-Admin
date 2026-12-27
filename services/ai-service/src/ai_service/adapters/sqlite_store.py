@@ -83,6 +83,23 @@ class SqliteSessionLedger:
                 )
                 """
             )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS ai_eval_cases (
+                    id TEXT PRIMARY KEY,
+                    payload_json TEXT NOT NULL
+                )
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS ai_eval_runs (
+                    run_id TEXT PRIMARY KEY,
+                    created_at REAL NOT NULL,
+                    payload_json TEXT NOT NULL
+                )
+                """
+            )
             self._conn.commit()
 
     # ---- SessionLedger Protocol ----
@@ -265,3 +282,40 @@ class SqliteSessionLedger:
             }
             for r in rows
         ]
+
+    # ---- AI 评测集与回归历史持久化 ----
+    def save_eval_case(self, case_dict: dict[str, Any]) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO ai_eval_cases(id, payload_json) VALUES (?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET payload_json = excluded.payload_json",
+                (case_dict["id"], json.dumps(case_dict, ensure_ascii=False)),
+            )
+            self._conn.commit()
+
+    def delete_eval_case(self, case_id: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM ai_eval_cases WHERE id = ?", (case_id,))
+            self._conn.commit()
+
+    def load_eval_cases(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT payload_json FROM ai_eval_cases").fetchall()
+        return [json.loads(r["payload_json"]) for r in rows]
+
+    def save_eval_run(self, run_dict: dict[str, Any]) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO ai_eval_runs(run_id, created_at, payload_json) VALUES (?, ?, ?) "
+                "ON CONFLICT(run_id) DO UPDATE SET payload_json = excluded.payload_json",
+                (run_dict["run_id"], float(run_dict["created_at"]), json.dumps(run_dict, ensure_ascii=False)),
+            )
+            self._conn.commit()
+
+    def load_eval_runs(self, limit: int = 30) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT payload_json FROM ai_eval_runs ORDER BY created_at DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+        return [json.loads(r["payload_json"]) for r in rows]

@@ -19,6 +19,7 @@ export type RouteId =
   | 'scheduler'
   | 'ai-assistant'
   | 'ai-hub'
+  | 'ai-eval'
   | 'open-platform'
   | 'traces'
   | 'audit-logs';

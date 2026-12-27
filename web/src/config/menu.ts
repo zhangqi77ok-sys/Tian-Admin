@@ -211,6 +211,14 @@ export const MENU_GROUPS: MenuGroup[] = [
         keywords: ['ai', 'rag', 'mcp', 'hitl', 'llm', '人工智能', '大模型', '管理'],
       },
       {
+        id: 'ai-eval',
+        label: 'AI 智能评测',
+        groupId: 'platform_v2',
+        groupLabel: '平台微内核',
+        icon: 'Award',
+        keywords: ['eval', 'benchmark', '评测', '回归', '测试'],
+      },
+      {
         id: 'open-platform',
         label: '开放平台与安全',
         groupId: 'platform_v2',

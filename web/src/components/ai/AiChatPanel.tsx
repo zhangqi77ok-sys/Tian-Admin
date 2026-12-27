@@ -17,6 +17,7 @@ import { StatusTag } from '../ui/StatusTag';
 import { toast } from '../ui/Toast';
 import { useApp } from '../../context/AppContext';
 import { apiClient } from '../../lib/apiClient';
+import { AiChartBlock, type ChartSpec } from './AiChartBlock';
 import { MarkdownView } from './MarkdownView';
 
 interface SessionItem {
@@ -56,6 +57,10 @@ interface OrchestrationStep {
   label: string;
   status: string;
   isDynamic?: boolean;
+  role?: string;
+  allowedTools?: string[];
+  tokensUsed?: number;
+  stepsUsed?: number;
   detail?: string;
 }
 
@@ -66,6 +71,7 @@ interface ChatBubble {
   thinking?: string;
   toolSteps?: ToolStep[];
   orchestrationSteps?: OrchestrationStep[];
+  charts?: ChartSpec[];
   images?: string[];
   meta?: string;
   status?: string;
@@ -244,6 +250,7 @@ export const AiChatPanel: React.FC = () => {
           content: String(ev.payload.content || ''),
           toolSteps: pendingToolSteps.length > 0 ? [...pendingToolSteps] : undefined,
           orchestrationSteps: pendingOrchSteps.length > 0 ? [...pendingOrchSteps] : undefined,
+          charts: Array.isArray(ev.payload.charts) ? (ev.payload.charts as ChartSpec[]) : undefined,
           citations: (ev.payload.citations as ChatBubble['citations']) || [],
         });
         pendingToolSteps = [];
@@ -258,6 +265,7 @@ export const AiChatPanel: React.FC = () => {
           content: String(ev.payload.content || ''),
           thinking: ev.payload.thinking ? String(ev.payload.thinking) : undefined,
           toolSteps: steps && steps.length > 0 ? steps : undefined,
+          charts: Array.isArray(ev.payload.charts) ? (ev.payload.charts as ChartSpec[]) : undefined,
           meta: '正在后台生成中…（刷新不中断）',
         });
         pendingToolSteps = [];
@@ -503,11 +511,24 @@ export const AiChatPanel: React.FC = () => {
                       : m
                   )
                 );
+              } else if (currentEvent === 'chart' && data.xAxis && data.series) {
+                const spec = data as unknown as ChartSpec;
+                setMessages((prev) =>
+                  prev.map((m) =>
+                    m.id === assistantId
+                      ? { ...m, charts: [...(m.charts || []), spec] }
+                      : m
+                  )
+                );
               } else if (currentEvent === 'subagent_start') {
                 const round = Number(data.round || 1);
                 const aid = String(data.agent_id || '');
                 const aname = String(data.agent_name || aid);
                 const isDyn = Boolean(data.is_dynamic);
+                const role = data.role ? String(data.role) : undefined;
+                const allowedTools = Array.isArray(data.allowed_tools)
+                  ? (data.allowed_tools as string[])
+                  : [];
                 setMessages((prev) =>
                   prev.map((m) =>
                     m.id === assistantId
@@ -522,6 +543,8 @@ export const AiChatPanel: React.FC = () => {
                               label: aname,
                               status: 'RUNNING',
                               isDynamic: isDyn,
+                              role,
+                              allowedTools,
                               detail: String(data.task || ''),
                             },
                           ],
@@ -533,6 +556,8 @@ export const AiChatPanel: React.FC = () => {
                 const round = Number(data.round || 1);
                 const aid = String(data.agent_id || '');
                 const st = String(data.status || 'COMPLETED');
+                const tokensUsed = Number(data.tokens_used || 0);
+                const stepsUsed = Number(data.steps_used || 0);
                 setMessages((prev) =>
                   prev.map((m) => {
                     if (m.id !== assistantId) return m;
@@ -540,7 +565,13 @@ export const AiChatPanel: React.FC = () => {
                     const idx = list.findIndex((s) => s.id === `sub-${round}-${aid}`);
                     const preview = String(data.summary_preview || data.error || '');
                     if (idx >= 0) {
-                      list[idx] = { ...list[idx], status: st, detail: preview || list[idx].detail };
+                      list[idx] = {
+                        ...list[idx],
+                        status: st,
+                        tokensUsed,
+                        stepsUsed,
+                        detail: preview || list[idx].detail,
+                      };
                     }
                     return { ...m, orchestrationSteps: list };
                   })
@@ -773,31 +804,91 @@ export const AiChatPanel: React.FC = () => {
                       </div>
                     )}
 
-                    {/* 主从编排轨迹（主 Agent 决策 + 委派/新建子 Agent 状态） */}
+                    {/* Gemini 风格主从多智能体实时协作时间线 */}
                     {m.role === 'assistant' && m.orchestrationSteps && m.orchestrationSteps.length > 0 && (
-                      <div className="mb-2 space-y-1 rounded-lg border border-purple-200 bg-purple-50/50 p-2 text-[11px]">
-                        {m.orchestrationSteps.map((st) => {
-                          const tag = STATUS_ZH[st.status] || { label: st.status, tone: 'default' as const };
-                          return (
-                            <div key={st.id} className="rounded bg-white px-2 py-1.5 shadow-sm">
-                              <div className="flex flex-wrap items-center justify-between gap-1.5">
-                                <span className="font-medium text-slate-800">
-                                  {st.kind === 'decision' ? '主控 · ' : '子 Agent · '}
-                                  {st.label}
-                                  {st.isDynamic && (
-                                    <span className="ml-1 rounded bg-purple-100 px-1 py-0.5 text-[10px] text-purple-700">
-                                      动态新建
-                                    </span>
-                                  )}
-                                </span>
-                                <StatusTag tone={tag.tone}>{tag.label}</StatusTag>
+                      <details
+                        open
+                        className="mb-2.5 overflow-hidden rounded-xl border border-purple-200 bg-gradient-to-b from-purple-50/70 to-white text-[11px] shadow-sm"
+                      >
+                        <summary className="flex cursor-pointer items-center justify-between px-3 py-2 font-semibold text-purple-900">
+                          <span className="inline-flex items-center gap-1.5">
+                            <Bot className="h-3.5 w-3.5 text-purple-600" />
+                            多智能体协作轨迹（{m.orchestrationSteps.filter((s) => s.kind === 'subagent').length} 个子 Agent）
+                          </span>
+                          <span className="font-mono text-[10px] font-normal text-purple-600">
+                            {m.orchestrationSteps.some((s) => s.status === 'RUNNING') ? '协作执行中…' : '协作已完成'}
+                          </span>
+                        </summary>
+                        <div className="space-y-2 border-t border-purple-100 px-3 py-2.5">
+                          {m.orchestrationSteps.map((st) => {
+                            const tag = STATUS_ZH[st.status] || { label: st.status, tone: 'default' as const };
+                            const isRunning = st.status === 'RUNNING';
+                            return (
+                              <div
+                                key={st.id}
+                                className={`rounded-lg border p-2.5 transition ${
+                                  st.kind === 'decision'
+                                    ? 'border-blue-100 bg-blue-50/50'
+                                    : 'border-slate-200 bg-white'
+                                }`}
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                  <span className="inline-flex items-center gap-1.5 font-semibold text-slate-900">
+                                    <span
+                                      className={`h-2 w-2 rounded-full ${
+                                        isRunning
+                                          ? 'animate-pulse bg-[#1677ff]'
+                                          : st.status === 'COMPLETED'
+                                            ? 'bg-emerald-500'
+                                            : 'bg-rose-500'
+                                      }`}
+                                    />
+                                    {st.kind === 'decision' ? `主控 · ${st.label}` : st.label}
+                                    {st.isDynamic && (
+                                      <span className="rounded bg-purple-100 px-1.5 py-0.5 text-[10px] font-medium text-purple-700">
+                                        动态新建
+                                      </span>
+                                    )}
+                                  </span>
+                                  <div className="flex items-center gap-1.5">
+                                    {st.tokensUsed ? (
+                                      <span className="font-mono text-[10px] text-slate-400">
+                                        {st.stepsUsed || 1}步 · {st.tokensUsed} tok
+                                      </span>
+                                    ) : null}
+                                    <StatusTag tone={tag.tone}>{tag.label}</StatusTag>
+                                  </div>
+                                </div>
+                                {st.role && (
+                                  <div className="mt-1 text-[10px] text-slate-500">职责：{st.role}</div>
+                                )}
+                                {st.allowedTools && st.allowedTools.length > 0 && (
+                                  <div className="mt-1 flex flex-wrap gap-1">
+                                    {st.allowedTools.map((tn) => (
+                                      <span key={tn} className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
+                                        {tn}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                                {st.detail && (
+                                  <div className="mt-1.5 whitespace-pre-wrap rounded bg-slate-50 px-2 py-1 text-[11px] leading-relaxed text-slate-600">
+                                    {st.detail}
+                                  </div>
+                                )}
                               </div>
-                              {st.detail && (
-                                <div className="mt-1 line-clamp-2 text-[10px] text-slate-500">{st.detail}</div>
-                              )}
-                            </div>
-                          );
-                        })}
+                            );
+                          })}
+                        </div>
+                      </details>
+                    )}
+
+                    {/* 确定性实时数据趋势图（直接由工具真实时序数据渲染，100% 零幻觉） */}
+                    {m.role === 'assistant' && m.charts && m.charts.length > 0 && (
+                      <div className="mb-2 space-y-2">
+                        {m.charts.map((spec, ci) => (
+                          <AiChartBlock key={ci} spec={spec} />
+                        ))}
                       </div>
                     )}
 

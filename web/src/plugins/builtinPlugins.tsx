@@ -57,6 +57,9 @@ const AiAssistantPage = lazy(() =>
 const AiHubPage = lazy(() =>
   import('../pages/AiHubPage').then((m) => ({ default: m.AiHubPage }))
 );
+const AiEvalPage = lazy(() =>
+  import('../pages/AiEvalPage').then((m) => ({ default: m.AiEvalPage }))
+);
 const OpenPlatformPage = lazy(() =>
   import('../pages/OpenPlatformPage').then((m) => ({ default: m.OpenPlatformPage }))
 );
@@ -127,6 +130,7 @@ export function registerBuiltinFrontendPlugins(): void {
         scheduler: () => <SchedulerManagePage />,
         'ai-assistant': () => <AiAssistantPage />,
         'ai-hub': () => <AiHubPage />,
+        'ai-eval': () => <AiEvalPage />,
         'open-platform': () => <OpenPlatformPage />,
       },
     });

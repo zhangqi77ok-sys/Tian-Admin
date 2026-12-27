@@ -182,12 +182,17 @@ class AgentPipeline:
         state.final_text = "\n".join(t for t in assistant_texts if t).strip()
 
         # ⑫ 收尾审计：写入 ASSISTANT_MESSAGE 并触发后置 Hook（配额核销、审计日志、NATS 事件）
-        if state.final_text:
+        auto_charts = list(state.extras.get("auto_charts") or [])
+        if state.final_text or auto_charts:
             await self.ledger.append(
                 session_id=state.session_id,
                 root_tenant_id=state.ctx.root_tenant_id,
                 event_type=EventType.ASSISTANT_MESSAGE,
-                payload={"content": state.final_text, "citations": state.rag_citations},
+                payload={
+                    "content": state.final_text,
+                    "citations": state.rag_citations,
+                    "charts": auto_charts,
+                },
                 trace_id=state.ctx.trace_id,
                 tokens=state.completion_tokens,
             )
@@ -362,5 +367,45 @@ class AgentPipeline:
                     data={"tool": tool.name, "call_id": tc.call_id, "status": exec_status},
                 )
             )
+            # 确定性自动图表：若工具返回真实 series_by_metric 时序数据，立即下发 chart 事件，不依赖模型手写 JSON
+            if exec_status == "COMPLETED" and isinstance(raw, dict) and isinstance(raw.get("series_by_metric"), dict):
+                sbm = raw["series_by_metric"]
+                all_times: list[str] = []
+                for pts in sbm.values():
+                    if isinstance(pts, list):
+                        for pt in pts:
+                            t = str(pt.get("time") or "")
+                            if t and t not in all_times:
+                                all_times.append(t)
+                all_times.sort()
+                series_list: list[dict[str, Any]] = []
+                for mk, pts in sbm.items():
+                    if not isinstance(pts, list) or not pts:
+                        continue
+                    val_by_t: dict[str, float] = {}
+                    unit = ""
+                    for pt in pts:
+                        try:
+                            val_by_t[str(pt.get("time") or "")] = float(pt.get("value"))
+                            if pt.get("unit"):
+                                unit = str(pt["unit"])
+                        except (TypeError, ValueError):
+                            continue
+                    if not val_by_t:
+                        continue
+                    label = f"{mk}({unit})" if unit else str(mk)
+                    series_list.append(
+                        {"name": label, "data": [val_by_t.get(t, 0) for t in all_times]}
+                    )
+                if all_times and series_list:
+                    kw = str(raw.get("keyword") or "").strip()
+                    chart_spec = {
+                        "type": "line",
+                        "title": f"{kw} 历史数据趋势图" if kw else "设备历史数据趋势图",
+                        "xAxis": all_times,
+                        "series": series_list,
+                    }
+                    state.extras.setdefault("auto_charts", []).append(chart_spec)
+                    emitted.append(PipelineEvent(type="chart", data=chart_spec))
 
         return False, emitted
