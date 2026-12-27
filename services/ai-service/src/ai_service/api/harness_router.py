@@ -39,7 +39,7 @@ from ai_service.plugins.context_system import SystemInstructionProvider
 from ai_service.plugins.hooks_audit import InMemoryAuditHook
 from ai_service.plugins.tools_data_qa import DataQueryDslTool
 from ai_service.plugins.tools_iam import FormsBatchUpdateTool, IamListFormsTool
-from ai_service.plugins.tools_iot import IotListAlarmsTool, IotListDevicesTool
+from ai_service.plugins.tools_iot import IotListAlarmsTool, IotListDevicesTool, IotListTelemetryTool
 
 
 def _enc_key() -> bytes:
@@ -344,6 +344,7 @@ def build_harness_router(
         .register_context(RagContextProvider(retriever))
         .register_tool(IotListDevicesTool())
         .register_tool(IotListAlarmsTool())
+        .register_tool(IotListTelemetryTool())
         .register_tool(IamListFormsTool())
         .register_tool(FormsBatchUpdateTool())
         .register_tool(DataQueryDslTool(nl2dsl_engine))
@@ -1028,9 +1029,9 @@ def build_harness_router(
         "iot-operator": AgentSpec(
             id="iot-operator",
             name="IoT 运维专员",
-            role="负责查询物联设备清单、在线状态与实时告警信息",
-            system_prompt="你是 IoT 运维专员。请调用 IoT 只读工具核实设备状态与告警详情，并给出简洁的研判摘要。",
-            allowed_tools=frozenset({"iot.list_devices", "iot.list_alarms"}),
+            role="负责查询物联设备清单、在线状态、历史遥测时序数据与实时告警信息",
+            system_prompt="你是 IoT 运维专员。查设备列表用 iot.list_devices，查设备历史趋势/遥测数据用 iot.list_telemetry，查告警用 iot.list_alarms。",
+            allowed_tools=frozenset({"iot.list_devices", "iot.list_alarms", "iot.list_telemetry"}),
             max_steps=4,
             token_budget=6000,
         ),

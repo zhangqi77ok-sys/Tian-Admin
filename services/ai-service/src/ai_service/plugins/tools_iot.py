@@ -92,3 +92,68 @@ class IotListAlarmsTool:
             if resp.status_code >= 400:
                 return {"error": f"iot-service 返回 {resp.status_code}", "detail": resp.text[:200]}
             return resp.json()
+
+
+class IotListTelemetryTool:
+    """查询指定设备的真实历史遥测时序数据（温度/湿度/功率/压力等），用于趋势图分析。"""
+
+    name = "iot.list_telemetry"
+    description = (
+        "查询指定 IoT 设备的历史遥测时序数据（含温度 temperature、湿度 humidity、功率 power_kw、压力 pressure_kpa 等）。"
+        "用户要求看某个设备（如 MT-T076-D077）的数据趋势图时，必须优先调用本工具获取真实时序数据！"
+    )
+    required_permission = "iot:device:read"
+    risk_level = "LOW"
+    requires_hitl = False
+    timeout_seconds = 10.0
+    input_schema: dict[str, Any] = {
+        "type": "object",
+        "properties": {
+            "keyword": {"type": "string", "description": "设备编码或名称关键字，如 MT-T076-D077"},
+            "metric_key": {"type": "string", "description": "可选指标过滤，如 temperature / humidity / power_kw / pressure_kpa"},
+            "page_size": {"type": "integer", "minimum": 1, "maximum": 100},
+        },
+    }
+
+    def __init__(self, base_url: str | None = None) -> None:
+        self._base_url = (base_url or os.getenv("IOT_SERVICE_URL", "http://iot-service:8002")).rstrip("/")
+
+    async def execute(self, args: dict[str, Any], ctx: ToolExecContext) -> dict[str, Any]:
+        params: dict[str, Any] = {
+            "page": 1,
+            "page_size": min(100, max(1, int(args.get("page_size") or 50))),
+        }
+        if args.get("keyword"):
+            params["keyword"] = str(args["keyword"]).strip()
+        if args.get("metric_key"):
+            params["metric_key"] = str(args["metric_key"]).strip()
+        async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+            resp = await client.get(
+                f"{self._base_url}/api/v1/iot/telemetry",
+                params=params,
+                headers=_build_forward_headers(ctx),
+            )
+            if resp.status_code >= 400:
+                return {"error": f"iot-service 返回 {resp.status_code}", "detail": resp.text[:200]}
+            data = resp.json()
+
+        # 按时间升序聚合为 metric_key -> [{time, value}]，方便小模型零幻觉直出 ```chart 趋势图
+        items = list(data.get("items") or [])
+        items_asc = sorted(items, key=lambda x: str(x.get("recorded_at") or ""))
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for row in items_asc:
+            mk = str(row.get("metric_key") or "unknown")
+            ts = str(row.get("recorded_at") or "")
+            short_ts = ts[5:16].replace("T", " ") if len(ts) >= 16 else ts
+            try:
+                val: Any = float(row.get("metric_value"))
+            except (TypeError, ValueError):
+                val = row.get("metric_value")
+            grouped.setdefault(mk, []).append({"time": short_ts, "value": val, "unit": row.get("unit") or ""})
+
+        return {
+            "total": data.get("total", len(items)),
+            "returned": len(items),
+            "keyword": args.get("keyword") or "",
+            "series_by_metric": grouped,
+        }
