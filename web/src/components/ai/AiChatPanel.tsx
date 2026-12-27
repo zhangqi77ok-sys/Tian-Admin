@@ -119,52 +119,122 @@ export const AiChatPanel: React.FC = () => {
   const [input, setInput] = useState('');
   const [streaming, setStreaming] = useState(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  // 10-year React pattern: refs to prevent async stale-response & optimistic-write races
+  const streamingRef = useRef(false);
+  const skipLoadForSessionRef = useRef<string | null>(null);
+  const loadSeqRef = useRef(0);
+  const activeIdRef = useRef(activeId);
+  activeIdRef.current = activeId;
 
-  const loadMeta = useCallback(async () => {
-    const [sRes, pRes, rRes] = await Promise.all([
-      apiClient.request<SessionItem[]>('/ai-api/api/v1/ai/sessions', { silentError: true }),
-      apiClient.request<ProviderOption[]>('/ai-api/api/v1/ai/providers', { silentError: true }),
-      apiClient.request<{ tools: ToolOption[] }>('/ai-api/api/v1/ai/harness/registry', {
-        silentError: true,
-      }),
-    ]);
+  const refreshSessions = useCallback(async () => {
+    const sRes = await apiClient.request<SessionItem[]>('/ai-api/api/v1/ai/sessions', {
+      silentError: true,
+    });
     const sessList = sRes.data || [];
     setSessions(sessList);
-    if (sessList.length > 0) {
-      const validCurrent = activeId && sessList.some((s) => s.id === activeId);
-      if (!validCurrent) selectSession(sessList[0].id);
-    }
-    const provList = pRes.data || [];
-    setProviders(provList);
-    if (!providerId && provList.length > 0) {
-      setProviderId((provList.find((p) => p.is_default) || provList[0]).id);
-    }
-    setTools(rRes.data?.tools || []);
-  }, [activeId, providerId, selectSession]);
+    return sessList;
+  }, []);
 
+  // 仅挂载时拉取一次元信息，避免切换会话时反复重拉 providers / registry 造成闪烁与竞态
   useEffect(() => {
-    void loadMeta();
-  }, [loadMeta]);
+    let cancelled = false;
+    void (async () => {
+      const [sRes, pRes, rRes] = await Promise.all([
+        apiClient.request<SessionItem[]>('/ai-api/api/v1/ai/sessions', { silentError: true }),
+        apiClient.request<ProviderOption[]>('/ai-api/api/v1/ai/providers', { silentError: true }),
+        apiClient.request<{ tools: ToolOption[] }>('/ai-api/api/v1/ai/harness/registry', {
+          silentError: true,
+        }),
+      ]);
+      if (cancelled) return;
+      const sessList = sRes.data || [];
+      setSessions(sessList);
+      if (sessList.length > 0) {
+        const current = activeIdRef.current;
+        if (!current || !sessList.some((s) => s.id === current)) {
+          selectSession(sessList[0].id);
+        }
+      }
+      const provList = pRes.data || [];
+      setProviders(provList);
+      if (provList.length > 0) {
+        setProviderId((prev) => prev || (provList.find((p) => p.is_default) || provList[0]).id);
+      }
+      setTools(rRes.data?.tools || []);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectSession]);
 
   const loadEvents = useCallback(async (sid: string) => {
     if (!sid) {
       setMessages([]);
       return;
     }
+    // 请求序号防乱序覆盖（只采纳最新一次请求的响应）
+    const reqSeq = ++loadSeqRef.current;
     const res = await apiClient.request<
       Array<{ seq: number; event_type: string; payload: Record<string, unknown> }>
     >(`/ai-api/api/v1/ai/sessions/${sid}/events`, { silentError: true });
+
+    // 若已切走会话、或有更新请求、或当前正在流式输出，丢弃过期快照，严禁覆盖用户正在看的消息
+    if (reqSeq !== loadSeqRef.current || activeIdRef.current !== sid || streamingRef.current) {
+      return;
+    }
+
     const bubbles: ChatBubble[] = [];
     let pendingToolSteps: ToolStep[] = [];
+    let pendingOrchSteps: OrchestrationStep[] = [];
+
+    const flushPendingAsAssistant = (fallbackContent: string, seqKey: string | number) => {
+      if (pendingToolSteps.length > 0 || pendingOrchSteps.length > 0) {
+        bubbles.push({
+          id: `a-pending-${seqKey}`,
+          role: 'assistant',
+          content: fallbackContent,
+          toolSteps: pendingToolSteps.length > 0 ? [...pendingToolSteps] : undefined,
+          orchestrationSteps: pendingOrchSteps.length > 0 ? [...pendingOrchSteps] : undefined,
+        });
+        pendingToolSteps = [];
+        pendingOrchSteps = [];
+      }
+    };
+
     for (const ev of res.data || []) {
       if (ev.event_type === 'USER_MESSAGE') {
-        pendingToolSteps = [];
+        flushPendingAsAssistant('', `before-${ev.seq}`);
         bubbles.push({ id: `u-${ev.seq}`, role: 'user', content: String(ev.payload.content || '') });
       } else if (ev.event_type === 'TOOL_RESULT') {
         pendingToolSteps.push({
           id: `t-${ev.seq}`,
           tool: String(ev.payload.tool || ''),
           status: String(ev.payload.status || 'COMPLETED'),
+          error:
+            ev.payload.output && typeof ev.payload.output === 'object'
+              ? String((ev.payload.output as Record<string, unknown>).error || '') || undefined
+              : undefined,
+        });
+      } else if (ev.event_type === 'ORCHESTRATION_DECISION') {
+        const round = Number(ev.payload.round || 1);
+        const action = String(ev.payload.action || 'finish');
+        pendingOrchSteps.push({
+          id: `dec-${ev.seq}`,
+          kind: 'decision',
+          round,
+          label: action === 'delegate' ? `第 ${round} 轮 · 主 Agent 拆解并委派` : `第 ${round} 轮 · 主 Agent 评估收尾`,
+          status: action === 'delegate' ? 'COMPLETED' : 'COMPLETED',
+          detail: String(ev.payload.thought || ''),
+        });
+      } else if (ev.event_type === 'SUBAGENT_END') {
+        const round = Number(ev.payload.round || 1);
+        pendingOrchSteps.push({
+          id: `sub-${ev.seq}`,
+          kind: 'subagent',
+          round,
+          label: String(ev.payload.agent_id || ''),
+          status: String(ev.payload.status || 'COMPLETED'),
+          detail: String(ev.payload.error || ''),
         });
       } else if (ev.event_type === 'ASSISTANT_MESSAGE') {
         bubbles.push({
@@ -172,9 +242,11 @@ export const AiChatPanel: React.FC = () => {
           role: 'assistant',
           content: String(ev.payload.content || ''),
           toolSteps: pendingToolSteps.length > 0 ? [...pendingToolSteps] : undefined,
+          orchestrationSteps: pendingOrchSteps.length > 0 ? [...pendingOrchSteps] : undefined,
           citations: (ev.payload.citations as ChatBubble['citations']) || [],
         });
         pendingToolSteps = [];
+        pendingOrchSteps = [];
       } else if (ev.event_type === 'HITL_PAUSED') {
         bubbles.push({
           id: `h-${ev.seq}`,
@@ -185,18 +257,24 @@ export const AiChatPanel: React.FC = () => {
         });
       }
     }
+    flushPendingAsAssistant('（本轮执行已中断，以上为已完成的步骤记录）', 'tail');
     setMessages(bubbles);
   }, []);
 
   useEffect(() => {
-    if (activeId) void loadEvents(activeId);
+    if (!activeId) return;
+    if (skipLoadForSessionRef.current === activeId) {
+      skipLoadForSessionRef.current = null;
+      return;
+    }
+    void loadEvents(activeId);
   }, [activeId, loadEvents]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
 
-  const handleCreateSession = async (): Promise<string | null> => {
+  const handleCreateSession = async (skipLoad = false): Promise<string | null> => {
     const res = await apiClient.request<SessionItem>('/ai-api/api/v1/ai/sessions', {
       method: 'POST',
       body: {
@@ -207,9 +285,12 @@ export const AiChatPanel: React.FC = () => {
         enabled_tools: null,
       },
     });
+    if (skipLoad) {
+      skipLoadForSessionRef.current = res.data.id;
+    }
     setSessions((prev) => [res.data, ...prev]);
     selectSession(res.data.id);
-    setMessages([]);
+    if (!skipLoad) setMessages([]);
     return res.data.id;
   };
 
@@ -238,7 +319,8 @@ export const AiChatPanel: React.FC = () => {
 
     let sid = activeId;
     if (!sid) {
-      const created = await handleCreateSession();
+      // 标记 skipLoad，防止刚建会话触发 useEffect 拉取空数组把用户刚发的消息冲掉！
+      const created = await handleCreateSession(true);
       if (!created) return;
       sid = created;
     }
@@ -248,6 +330,7 @@ export const AiChatPanel: React.FC = () => {
     setPendingImages([]);
 
     const assistantId = `stream-${Date.now()}`;
+    streamingRef.current = true;
     setMessages((prev) => [
       ...prev,
       { id: `u-${Date.now()}`, role: 'user', content: text || '（发送了图片）', images: imagesToSend },
@@ -468,7 +551,10 @@ export const AiChatPanel: React.FC = () => {
           }
         }
       }
+      // 静默同步最新 Token 计数与会话排序，不破坏当前消息列表
+      void refreshSessions();
     } finally {
+      streamingRef.current = false;
       setStreaming(false);
     }
   };
