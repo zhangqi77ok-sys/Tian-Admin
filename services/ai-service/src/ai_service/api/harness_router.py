@@ -119,7 +119,7 @@ class SessionRecord:
     title: str
     provider_id: str | None = None
     enable_rag: bool = True
-    enabled_tools: list[str] = field(default_factory=list)
+    enabled_tools: list[str] | None = None
     total_tokens: int = 0
     updated_at: float = field(default_factory=time.time)
 
@@ -280,7 +280,7 @@ class SessionCreateRequest(BaseModel):
     title: str = Field(default="新对话", max_length=200)
     provider_id: str | None = None
     enable_rag: bool = True
-    enabled_tools: list[str] = Field(default_factory=list)
+    enabled_tools: list[str] | None = None
 
 
 class ChatRequest(BaseModel):
@@ -800,7 +800,7 @@ def build_harness_router(
             title=body.title.strip() or "新对话",
             provider_id=body.provider_id,
             enable_rag=body.enable_rag,
-            enabled_tools=list(body.enabled_tools),
+            enabled_tools=list(body.enabled_tools) if body.enabled_tools is not None else None,
         )
         sessions[sid] = rec
         return {"id": rec.id, "title": rec.title, "enable_rag": rec.enable_rag, "enabled_tools": rec.enabled_tools}

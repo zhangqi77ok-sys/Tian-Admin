@@ -685,5 +685,13 @@ async def test_nl2dsl_api_endpoints_and_agents() -> None:
         agent_ids = {a["id"] for a in ag.json()}
         assert "data-analyst" in agent_ids and "self-judge" in agent_ids
 
+        # Regression: creating session with enabled_tools=null (AI autonomous tool selection) must return 201
+        sess = await client.post(
+            "/api/v1/ai/sessions",
+            json={"title": "自主工具会话", "enable_rag": True, "enabled_tools": None},
+        )
+        assert sess.status_code == 201
+        assert sess.json()["enabled_tools"] is None
+
 
 
