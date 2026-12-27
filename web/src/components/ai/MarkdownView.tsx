@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Check, Copy } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { ArrowUpDown, Check, Copy, Download, Search, Sheet } from 'lucide-react';
 import { AiChartBlock, parseChartSpec } from './AiChartBlock';
 
 /**
@@ -99,6 +99,163 @@ function parseAlignments(sepLine: string): Array<'left' | 'center' | 'right'> {
     return 'left';
   });
 }
+
+const ExcelTable: React.FC<{
+  headers: string[];
+  aligns: Array<'left' | 'center' | 'right'>;
+  rows: string[][];
+}> = ({ headers, aligns, rows }) => {
+  const [filterText, setFilterText] = useState('');
+  const [sortCol, setSortCol] = useState<number | null>(null);
+  const [sortAsc, setSortAsc] = useState(true);
+  const [copied, setCopied] = useState(false);
+
+  const visibleRows = useMemo(() => {
+    const kw = filterText.trim().toLowerCase();
+    let list = kw ? rows.filter((r) => r.some((cell) => (cell || '').toLowerCase().includes(kw))) : [...rows];
+    if (sortCol !== null) {
+      list.sort((a, b) => {
+        const av = (a[sortCol] ?? '').trim();
+        const bv = (b[sortCol] ?? '').trim();
+        const an = Number(av);
+        const bn = Number(bv);
+        const cmp =
+          av !== '' && bv !== '' && !Number.isNaN(an) && !Number.isNaN(bn)
+            ? an - bn
+            : av.localeCompare(bv, 'zh-CN');
+        return sortAsc ? cmp : -cmp;
+      });
+    }
+    return list;
+  }, [filterText, rows, sortCol, sortAsc]);
+
+  const handleSort = (colIdx: number) => {
+    if (sortCol === colIdx) {
+      setSortAsc((v) => !v);
+    } else {
+      setSortCol(colIdx);
+      setSortAsc(true);
+    }
+  };
+
+  const handleCopyTsv = async () => {
+    const clean = (s: string) => s.replace(/\*\*|`|~~/g, '').replace(/\t|\n/g, ' ');
+    const lines = [headers.map(clean).join('\t'), ...visibleRows.map((r) => headers.map((_, ci) => clean(r[ci] ?? '')).join('\t'))];
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    } catch {
+      setCopied(false);
+    }
+  };
+
+  const handleExportCsv = () => {
+    const esc = (s: string) => `"${s.replace(/\*\*|`|~~/g, '').replace(/"/g, '""')}"`;
+    const csv = ['\uFEFF' + headers.map(esc).join(','), ...visibleRows.map((r) => headers.map((_, ci) => esc(r[ci] ?? '')).join(','))].join('\r\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `ai-table-${Date.now()}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="my-2.5 overflow-hidden rounded-lg border border-slate-300 bg-white shadow-sm">
+      {/* Excel 工具栏 */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-emerald-50/60 px-2.5 py-1.5 text-[11px]">
+        <div className="flex items-center gap-1.5 font-medium text-emerald-800">
+          <Sheet className="h-3.5 w-3.5 text-emerald-600" />
+          <span>数据表（{visibleRows.length} 行 × {headers.length} 列）</span>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={filterText}
+              onChange={(e) => setFilterText(e.target.value)}
+              placeholder="筛选…"
+              className="h-6 w-28 rounded border border-slate-300 bg-white pr-2 pl-6 text-[11px] text-slate-700 outline-none focus:border-emerald-500"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleCopyTsv()}
+            title="复制为 TSV，可直接粘贴到 Excel"
+            className="inline-flex h-6 items-center gap-1 rounded border border-slate-300 bg-white px-2 text-[10px] text-slate-700 transition hover:border-emerald-400 hover:text-emerald-700"
+          >
+            {copied ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+            {copied ? '已复制' : '复制'}
+          </button>
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            title="导出 CSV（UTF-8 BOM，Excel 直接打开不乱码）"
+            className="inline-flex h-6 items-center gap-1 rounded border border-emerald-500/40 bg-emerald-600 px-2 text-[10px] font-medium text-white transition hover:bg-emerald-700"
+          >
+            <Download className="h-3 w-3" />
+            导出 Excel
+          </button>
+        </div>
+      </div>
+
+      {/* Excel 网格主体 */}
+      <div className="max-h-[380px] overflow-auto">
+        <table className="w-full min-w-[460px] border-collapse text-left text-[12px]">
+          <thead className="sticky top-0 z-10 bg-slate-100">
+            <tr>
+              <th className="w-9 border-r border-b border-slate-300 bg-slate-100 px-2 py-1.5 text-center font-mono text-[10px] font-medium text-slate-400">
+                #
+              </th>
+              {headers.map((h, ci) => (
+                <th
+                  key={ci}
+                  onClick={() => handleSort(ci)}
+                  style={{ textAlign: aligns[ci] || 'left' }}
+                  className="cursor-pointer select-none whitespace-nowrap border-r border-b border-slate-300 px-2.5 py-1.5 font-semibold text-slate-800 last:border-r-0 hover:bg-emerald-50"
+                >
+                  <span className="inline-flex items-center gap-1">
+                    {renderInline(h)}
+                    <ArrowUpDown className={`h-3 w-3 ${sortCol === ci ? 'text-emerald-600' : 'text-slate-300'}`} />
+                  </span>
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {visibleRows.length === 0 ? (
+              <tr>
+                <td colSpan={headers.length + 1} className="py-6 text-center text-xs text-slate-400">
+                  无匹配数据
+                </td>
+              </tr>
+            ) : (
+              visibleRows.map((row, ri) => (
+                <tr key={ri} className={`transition hover:bg-emerald-50/40 ${ri % 2 === 1 ? 'bg-slate-50/60' : 'bg-white'}`}>
+                  <td className="border-r border-b border-slate-200 bg-slate-50 px-2 py-1.5 text-center font-mono text-[10px] text-slate-400">
+                    {ri + 1}
+                  </td>
+                  {headers.map((_, ci) => (
+                    <td
+                      key={ci}
+                      style={{ textAlign: aligns[ci] || 'left' }}
+                      className="border-r border-b border-slate-200 px-2.5 py-1.5 align-top text-slate-700 last:border-r-0"
+                    >
+                      {renderInline(row[ci] ?? '')}
+                    </td>
+                  ))}
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+};
 
 const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => {
   const [copied, setCopied] = useState(false);
@@ -203,43 +360,7 @@ export const MarkdownView: React.FC<{ content: string }> = ({ content }) => {
         bodyRows.push(splitTableRow(lines[i]));
         i += 1;
       }
-      blocks.push(
-        <div
-          key={`tbl-${i}`}
-          className="my-2.5 overflow-x-auto rounded-lg border border-slate-200 bg-white shadow-sm"
-        >
-          <table className="w-full min-w-[420px] border-collapse text-left text-[12px]">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50">
-                {headers.map((h, ci) => (
-                  <th
-                    key={ci}
-                    style={{ textAlign: aligns[ci] || 'left' }}
-                    className="whitespace-nowrap px-3 py-2 font-semibold text-slate-700"
-                  >
-                    {renderInline(h)}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {bodyRows.map((row, ri) => (
-                <tr key={ri} className={ri % 2 === 1 ? 'bg-slate-50/40' : 'bg-white'}>
-                  {headers.map((_, ci) => (
-                    <td
-                      key={ci}
-                      style={{ textAlign: aligns[ci] || 'left' }}
-                      className="px-3 py-2 align-top text-slate-700"
-                    >
-                      {renderInline(row[ci] ?? '')}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      );
+      blocks.push(<ExcelTable key={`tbl-${i}`} headers={headers} aligns={aligns} rows={bodyRows} />);
       continue;
     }
 

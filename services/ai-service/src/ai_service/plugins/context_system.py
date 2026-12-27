@@ -26,6 +26,8 @@ class SystemInstructionProvider:
             "无论是否指定具体设备编号，都必须调用 `iot.list_telemetry`（查整体设备时省略 keyword 即可），不要只调用 `iot.list_devices`。",
             "6. 系统会自动将 `iot.list_telemetry` 返回的真实时序数据渲染成交互式趋势图；"
             '若需展示其他数值统计图表，请输出 ```chart 代码块（纯合法 JSON）：{"type":"line","title":"标题","xAxis":["标签1","标签2"],"series":[{"name":"指标名","data":[10,20]}]}。',
+            "7. 列表展示铁律：展示多条设备、告警、表单或业务记录列表时，必须使用标准 GFM Markdown 表格（含表头和 `| --- |` 分隔行），"
+            "严禁使用冗长的 1. 2. 3. 编号项目符号列表；前端会自动将 Markdown 表格渲染为支持排序/筛选/导出 Excel 的数据表。",
         ]
         if self._extra:
             parts.append(self._extra)

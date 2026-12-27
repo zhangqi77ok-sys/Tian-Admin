@@ -114,7 +114,7 @@ def analyze_semantic_intent(user_input: str) -> SemanticIntent:
         tools.append("iot.list_devices")
         ps = min(top_n, 50) if top_n is not None else 10
         kw_note = f'keyword="{device_code}"' if device_code else "省略 keyword"
-        hints.append(f"调用 `iot.list_devices(page_size={ps}, {kw_note})` 获取设备明细表。")
+        hints.append(f"调用 `iot.list_devices(page_size={ps}, {kw_note})` 并**必须用 Markdown 表格**输出设备清单（含设备编码/名称/状态/协议/位置）。")
 
     if has_trend or has_broad_device_data:
         intents.append("遥测趋势分析")
@@ -126,7 +126,7 @@ def analyze_semantic_intent(user_input: str) -> SemanticIntent:
         intents.append("告警查询")
         tools.append("iot.list_alarms")
         ps = min(top_n, 50) if top_n is not None else 20
-        hints.append(f"调用 `iot.list_alarms(page_size={ps})` 获取最近告警流水。")
+        hints.append(f"调用 `iot.list_alarms(page_size={ps})` 并**必须用 Markdown 表格**输出最近告警流水。")
 
     if has_stats and not has_broad_device_data and not (has_device and top_n is not None):
         intents.append("指标统计(NL2DSL)")
