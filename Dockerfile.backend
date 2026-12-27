@@ -43,7 +43,7 @@ WORKDIR /app
 
 # Create non-root runtime user and persistent upload directory
 RUN useradd --create-home --shell /bin/bash --uid 10001 ehs \
-    && mkdir -p /app/data/uploads \
+    && mkdir -p /app/data/uploads /app/data/ai \
     && chown -R ehs:ehs /app/data
 
 COPY --from=builder --chown=ehs:ehs /app/.venv /app/.venv
