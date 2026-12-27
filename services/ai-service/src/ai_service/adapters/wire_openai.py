@@ -57,10 +57,13 @@ class OpenAICompatWireAdapter:
             "stream_options": {"include_usage": True},
             "max_tokens": endpoint.max_output_tokens,
         }
-        # 对 Qwen3.5 / Ollama 等思考模型按需关闭思考链，避免 T4 上首字等待 30~60s
+        # 仅对 Ollama / Qwen3 vLLM 等支持关闭思考链的上游下发控制字段，避免标准 OpenAI/Gemini 接口 400
+        low_url = url.lower()
         if not endpoint.enable_thinking:
-            body["think"] = False
-            body["chat_template_kwargs"] = {"enable_thinking": False}
+            if "11434" in low_url or "ollama" in low_url:
+                body["think"] = False
+            elif "vllm" in low_url or ":8000" in low_url or "trycloudflare" in low_url:
+                body["chat_template_kwargs"] = {"enable_thinking": False}
         if tools:
             body["tools"] = tools
             body["tool_choice"] = "auto"
@@ -68,10 +71,14 @@ class OpenAICompatWireAdapter:
         # 累积流式分片中的 tool_calls（index -> {id, name, args}）
         partial_calls: dict[int, dict[str, str]] = {}
         attempt_bodies = [body]
+        # 降级 1：去掉可能不被上游识别的 think / chat_template_kwargs
+        if "think" in body or "chat_template_kwargs" in body:
+            attempt_bodies.append({k: v for k, v in body.items() if k not in ("think", "chat_template_kwargs")})
+        # 降级 2：若上游模型（如 qwen2.5vl:7b）不支持 function calling，自动去掉 tools 无感重试
         if "tools" in body:
-            # 预备降级请求体：若上游模型（如 qwen2.5vl:7b）不支持 function calling，自动去掉 tools 无感重试
-            fallback_body = {k: v for k, v in body.items() if k not in ("tools", "tool_choice")}
-            attempt_bodies.append(fallback_body)
+            attempt_bodies.append(
+                {k: v for k, v in body.items() if k not in ("tools", "tool_choice", "think", "chat_template_kwargs")}
+            )
 
         for idx_attempt, req_body in enumerate(attempt_bodies):
             async with self._client.stream(
@@ -84,11 +91,16 @@ class OpenAICompatWireAdapter:
                 if resp.status_code >= 400:
                     detail = (await resp.aread()).decode("utf-8", errors="replace")[:400]
                     low_detail = detail.lower()
-                    if (
-                        resp.status_code == 400
-                        and idx_attempt == 0
-                        and len(attempt_bodies) > 1
-                        and ("does not support tools" in low_detail or "tools is not supported" in low_detail or "tool use" in low_detail)
+                    has_next = idx_attempt + 1 < len(attempt_bodies)
+                    if resp.status_code == 400 and has_next and (
+                        "does not support tools" in low_detail
+                        or "tools is not supported" in low_detail
+                        or "tool use" in low_detail
+                        or "unknown field" in low_detail
+                        or "extra_forbidden" in low_detail
+                        or "chat_template_kwargs" in low_detail
+                        or "unexpected keyword" in low_detail
+                        or '"think"' in low_detail
                     ):
                         continue
                     raise RuntimeError(f"LLM 上游错误 ({resp.status_code}): {detail}")

@@ -25,9 +25,12 @@ interface RegistrySnapshot {
 
 const PROVIDER_PRESETS = [
   { label: 'DeepSeek', name: 'DeepSeek 官方', base_url: 'https://api.deepseek.com/v1', model_name: 'deepseek-chat', ctx: 64000 },
+  { label: 'Gemini', name: 'Google Gemini', base_url: 'https://generativelanguage.googleapis.com/v1beta/openai', model_name: 'gemini-2.5-flash', ctx: 128000 },
+  { label: '智谱 GLM', name: '智谱 GLM-4.5-Flash', base_url: 'https://open.bigmodel.cn/api/paas/v4', model_name: 'glm-4.5-flash', ctx: 128000 },
   { label: '通义千问', name: '阿里云百炼 Qwen', base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model_name: 'qwen-plus', ctx: 128000 },
   { label: 'Kimi', name: 'Moonshot Kimi', base_url: 'https://api.moonshot.cn/v1', model_name: 'moonshot-v1-32k', ctx: 32000 },
   { label: 'OpenAI', name: 'OpenAI GPT', base_url: 'https://api.openai.com/v1', model_name: 'gpt-4o-mini', ctx: 128000 },
+  { label: 'vLLM', name: 'vLLM 服务', base_url: 'http://host.docker.internal:8000/v1', model_name: 'Qwen/Qwen3-8B', ctx: 32768 },
   { label: '本地 Ollama', name: '本地 Ollama', base_url: 'http://host.docker.internal:11434/v1', model_name: 'qwen2.5:7b', ctx: 32768 },
 ];
 
