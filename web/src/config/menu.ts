@@ -195,12 +195,20 @@ export const MENU_GROUPS: MenuGroup[] = [
         keywords: ['cron', 'scheduler', 'job', 'fanout', '定时任务', '调度'],
       },
       {
+        id: 'ai-assistant',
+        label: 'AI 智能助手',
+        groupId: 'platform_v2',
+        groupLabel: '平台微内核',
+        icon: 'Bot',
+        keywords: ['ai', 'chat', 'assistant', '智能助手', '对话', '问答'],
+      },
+      {
         id: 'ai-hub',
         label: 'AI 智能中枢',
         groupId: 'platform_v2',
         groupLabel: '平台微内核',
         icon: 'Sparkles',
-        keywords: ['ai', 'rag', 'mcp', 'hitl', 'llm', '人工智能', '大模型'],
+        keywords: ['ai', 'rag', 'mcp', 'hitl', 'llm', '人工智能', '大模型', '管理'],
       },
       {
         id: 'open-platform',

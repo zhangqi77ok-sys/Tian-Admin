@@ -51,6 +51,9 @@ const PlatformKernelPage = lazy(() =>
 const SchedulerManagePage = lazy(() =>
   import('../pages/SchedulerManagePage').then((m) => ({ default: m.SchedulerManagePage }))
 );
+const AiAssistantPage = lazy(() =>
+  import('../pages/AiAssistantPage').then((m) => ({ default: m.AiAssistantPage }))
+);
 const AiHubPage = lazy(() =>
   import('../pages/AiHubPage').then((m) => ({ default: m.AiHubPage }))
 );
@@ -122,6 +125,7 @@ export function registerBuiltinFrontendPlugins(): void {
         'audit-logs': () => <TraceExplorerPage mode="audit-logs" />,
         'platform-kernel': () => <PlatformKernelPage />,
         scheduler: () => <SchedulerManagePage />,
+        'ai-assistant': () => <AiAssistantPage />,
         'ai-hub': () => <AiHubPage />,
         'open-platform': () => <OpenPlatformPage />,
       },

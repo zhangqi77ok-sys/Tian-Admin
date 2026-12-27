@@ -1,31 +1,24 @@
 import React, { useState } from 'react';
-import { BookOpen, Bot, Database, FileCode2, Settings2, Wrench } from 'lucide-react';
-import { AiChatPanel } from '../components/ai/AiChatPanel';
+import { BookOpen, Database, FileCode2, Settings2, Wrench } from 'lucide-react';
 import { AiFormGenPanel } from '../components/ai/AiFormGenPanel';
 import { AiKnowledgePanel } from '../components/ai/AiKnowledgePanel';
 import { AiOntologyPanel } from '../components/ai/AiOntologyPanel';
 import { AiProviderPanel } from '../components/ai/AiProviderPanel';
 import { AiToolsPanel } from '../components/ai/AiToolsPanel';
 
+/**
+ * 管理员专属「AI 智能中枢」配置台（模型渠道 / 工具与 Skill·MCP / 知识库 / Ontology·NL2DSL / 表单生成）。
+ * 普通用户对话请使用独立菜单「AI 智能助手」。
+ */
 export const AiHubPage: React.FC = () => {
-  const [tab, setTab] = useState<'chat' | 'providers' | 'tools' | 'rag' | 'ontology' | 'formgen'>('chat');
+  const [tab, setTab] = useState<'providers' | 'tools' | 'rag' | 'ontology' | 'formgen'>('providers');
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-4">
-          <h1 className="text-[16px] font-semibold tracking-tight text-slate-900">AI 智能中枢</h1>
+          <h1 className="text-[16px] font-semibold tracking-tight text-slate-900">AI 智能中枢（管理台）</h1>
           <div className="tian-segmented" role="tablist">
-            <button
-              type="button"
-              role="tab"
-              data-active={tab === 'chat'}
-              className="tian-seg-btn"
-              onClick={() => setTab('chat')}
-            >
-              <Bot className="mr-1 inline h-3.5 w-3.5" />
-              智能对话
-            </button>
             <button
               type="button"
               role="tab"
@@ -80,7 +73,6 @@ export const AiHubPage: React.FC = () => {
         </div>
       </div>
 
-      {tab === 'chat' && <AiChatPanel />}
       {tab === 'providers' && <AiProviderPanel />}
       {tab === 'tools' && <AiToolsPanel />}
       {tab === 'rag' && <AiKnowledgePanel />}

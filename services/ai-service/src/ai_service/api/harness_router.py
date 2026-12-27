@@ -25,6 +25,7 @@ from tian_contracts.ai import HitlApprovalTicket
 from ai_service.adapters.data_qa_engine import Nl2DslQueryEngine
 from ai_service.adapters.ledger_memory import InMemorySessionLedger
 from ai_service.adapters.rag_store import ScopedInMemoryRetriever
+from ai_service.adapters.sqlite_store import SqliteSessionLedger
 from ai_service.adapters.wire_openai import OpenAICompatWireAdapter
 from ai_service.core.contracts import AgentSpec, ModelEndpoint, RunState, ToolExecContext
 from ai_service.core.nl2dsl import DimensionDef, DslValidationError, EntitySchema, MetricDef
@@ -327,7 +328,9 @@ def build_harness_router(
     router = APIRouter(prefix="/api/v1/ai", tags=["ai-harness"])
 
     retriever = ScopedInMemoryRetriever()
-    ledger = InMemorySessionLedger()
+    db_path = os.getenv("AI_DB_PATH", "").strip()
+    sqlite_store: SqliteSessionLedger | None = SqliteSessionLedger(db_path) if db_path else None
+    ledger: Any = sqlite_store if sqlite_store is not None else InMemorySessionLedger()
     audit_hook = InMemoryAuditHook()
     wire_openai = OpenAICompatWireAdapter()
     nl2dsl_engine = Nl2DslQueryEngine()
@@ -354,6 +357,47 @@ def build_harness_router(
 
     providers: dict[str, ProviderRecord] = {}
     sessions: dict[str, SessionRecord] = {}
+
+    # 启动时从 SQLite 持久化层恢复所有已保存的模型渠道与会话（容器重启不丢数据）
+    if sqlite_store is not None:
+        for pd in sqlite_store.load_all_providers():
+            providers[pd["id"]] = ProviderRecord(**pd)
+        for sd in sqlite_store.load_all_sessions():
+            sessions[sd["id"]] = SessionRecord(**sd)
+
+    def _persist_provider(rec: ProviderRecord) -> None:
+        if sqlite_store is not None:
+            sqlite_store.save_provider(
+                {
+                    "id": rec.id,
+                    "root_tenant_id": rec.root_tenant_id,
+                    "name": rec.name,
+                    "provider_type": rec.provider_type,
+                    "base_url": rec.base_url,
+                    "model_name": rec.model_name,
+                    "api_key_enc": rec.api_key_enc,
+                    "context_window": rec.context_window,
+                    "timeout_sec": rec.timeout_sec,
+                    "is_default": rec.is_default,
+                    "is_enabled": rec.is_enabled,
+                }
+            )
+
+    def _persist_session(rec: SessionRecord) -> None:
+        if sqlite_store is not None:
+            sqlite_store.save_session(
+                {
+                    "id": rec.id,
+                    "root_tenant_id": rec.root_tenant_id,
+                    "user_id": rec.user_id,
+                    "title": rec.title,
+                    "provider_id": rec.provider_id,
+                    "enable_rag": rec.enable_rag,
+                    "enabled_tools": rec.enabled_tools,
+                    "total_tokens": rec.total_tokens,
+                    "updated_at": rec.updated_at,
+                }
+            )
     custom_tools: dict[str, CustomToolCreateRequest] = {}
     parser_registry = DocumentParserRegistry()
     # 预置两个标准 Skill 示例（开箱即用，支持页面编辑/启停/删除）
@@ -429,6 +473,7 @@ def build_harness_router(
         if body.is_default:
             for existing in _visible_providers(root_tid):
                 existing.is_default = False
+                _persist_provider(existing)
 
         enc_key = encrypt_field(body.api_key.strip(), _enc_key()) if body.api_key.strip() else None
         rec = ProviderRecord(
@@ -444,6 +489,7 @@ def build_harness_router(
             is_default=body.is_default or not _visible_providers(root_tid),
         )
         providers[rec.id] = rec
+        _persist_provider(rec)
         return rec.to_public()
 
     @router.put("/providers/{provider_id}")
@@ -464,6 +510,7 @@ def build_harness_router(
         if body.is_default:
             for existing in _visible_providers(root_tid):
                 existing.is_default = existing.id == provider_id
+                _persist_provider(existing)
         else:
             rec.is_default = False
 
@@ -476,6 +523,7 @@ def build_harness_router(
         # 编辑时若 API Key 留空，保留原有加密密钥，避免误清空
         if body.api_key.strip():
             rec.api_key_enc = encrypt_field(body.api_key.strip(), _enc_key())
+        _persist_provider(rec)
         return rec.to_public()
 
     @router.delete("/providers/{provider_id}")
@@ -485,6 +533,8 @@ def build_harness_router(
         if rec is None or (rec.root_tenant_id is not None and rec.root_tenant_id != root_tid):
             raise HTTPException(status_code=404, detail="模型渠道不存在")
         providers.pop(provider_id, None)
+        if sqlite_store is not None:
+            sqlite_store.delete_provider(provider_id)
         return {"deleted": True, "id": provider_id}
 
     @router.post("/providers/{provider_id}/test")
@@ -804,6 +854,7 @@ def build_harness_router(
             enabled_tools=list(body.enabled_tools) if body.enabled_tools is not None else None,
         )
         sessions[sid] = rec
+        _persist_session(rec)
         return {"id": rec.id, "title": rec.title, "enable_rag": rec.enable_rag, "enabled_tools": rec.enabled_tools}
 
     @router.get("/sessions/{session_id}/events")
@@ -889,6 +940,7 @@ def build_harness_router(
                     yield f"event: {ev.type}\ndata: {json.dumps(ev.data, ensure_ascii=False)}\n\n"
                 sess.total_tokens += state.total_tokens
                 sess.updated_at = time.time()
+                _persist_session(sess)
             except Exception as exc:
                 yield f"event: error\ndata: {json.dumps({'message': str(exc)}, ensure_ascii=False)}\n\n"
 
@@ -1140,6 +1192,7 @@ def build_harness_router(
                 enabled_tools=body.enabled_tools,
             )
             sessions[session_id] = sess
+            _persist_session(sess)
 
         plain_key = ""
         if prov.api_key_enc:
@@ -1189,6 +1242,7 @@ def build_harness_router(
                 ):
                     yield f"event: {ev.type}\ndata: {json.dumps(ev.data, ensure_ascii=False)}\n\n"
                 sess.updated_at = time.time()
+                _persist_session(sess)
             except Exception as exc:
                 yield f"event: error\ndata: {json.dumps({'message': str(exc)}, ensure_ascii=False)}\n\n"
 

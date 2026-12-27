@@ -17,6 +17,7 @@ export type RouteId =
   | 'iot'
   | 'platform-kernel'
   | 'scheduler'
+  | 'ai-assistant'
   | 'ai-hub'
   | 'open-platform'
   | 'traces'

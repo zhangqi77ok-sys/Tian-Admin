@@ -694,4 +694,58 @@ async def test_nl2dsl_api_endpoints_and_agents() -> None:
         assert sess.json()["enabled_tools"] is None
 
 
+@pytest.mark.asyncio
+async def test_sqlite_ledger_persists_across_restart(tmp_path: Path) -> None:
+    """验证 SQLite 持久化层重启后仍完整保留会话、消息记录与加密模型渠道。"""
+    from ai_service.adapters.sqlite_store import SqliteSessionLedger
+
+    db_file = str(tmp_path / "harness.db")
+    store1 = SqliteSessionLedger(db_file)
+    store1.save_session(
+        {
+            "id": "sess-1",
+            "root_tenant_id": "group-a",
+            "user_id": "u-1",
+            "title": "持久化测试",
+            "enable_rag": True,
+            "enabled_tools": None,
+            "total_tokens": 42,
+            "updated_at": 100.0,
+        }
+    )
+    store1.save_provider(
+        {
+            "id": "prov-1",
+            "root_tenant_id": "group-a",
+            "name": "Colab T4",
+            "provider_type": "openai_compat",
+            "base_url": "https://example.com/v1",
+            "model_name": "qwen",
+            "api_key_enc": "enc-xyz",
+            "context_window": 8192,
+            "timeout_sec": 60.0,
+            "is_default": True,
+            "is_enabled": True,
+        }
+    )
+    await store1.append(
+        session_id="sess-1",
+        root_tenant_id="group-a",
+        event_type=EventType.USER_MESSAGE,
+        payload={"content": "你好"},
+        trace_id="tr-1",
+    )
+
+    # 模拟服务重启：重新打开同一个 SQLite 文件
+    store2 = SqliteSessionLedger(db_file)
+    assert len(store2.load_all_sessions()) == 1
+    assert store2.load_all_sessions()[0]["title"] == "持久化测试"
+    assert len(store2.load_all_providers()) == 1
+    assert store2.load_all_providers()[0]["name"] == "Colab T4"
+    evs = await store2.list_events(session_id="sess-1", root_tenant_id="group-a")
+    assert len(evs) == 1 and evs[0].payload["content"] == "你好"
+    # 强租户隔离：其他租户读不到
+    assert await store2.list_events(session_id="sess-1", root_tenant_id="group-b") == []
+
+
 

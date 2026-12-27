@@ -90,7 +90,22 @@ export const AiChatPanel: React.FC = () => {
   const userId = currentUser?.id || 'u_admin';
 
   const [sessions, setSessions] = useState<SessionItem[]>([]);
-  const [activeId, setActiveId] = useState<string>('');
+  const [activeId, setActiveId] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem('tian_ai_active_session') || '';
+    } catch {
+      return '';
+    }
+  });
+  const selectSession = useCallback((sid: string) => {
+    setActiveId(sid);
+    try {
+      if (sid) window.localStorage.setItem('tian_ai_active_session', sid);
+      else window.localStorage.removeItem('tian_ai_active_session');
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
   const [providers, setProviders] = useState<ProviderOption[]>([]);
   const [providerId, setProviderId] = useState<string>('');
   const [tools, setTools] = useState<ToolOption[]>([]);
@@ -115,14 +130,17 @@ export const AiChatPanel: React.FC = () => {
     ]);
     const sessList = sRes.data || [];
     setSessions(sessList);
-    if (!activeId && sessList.length > 0) setActiveId(sessList[0].id);
+    if (sessList.length > 0) {
+      const validCurrent = activeId && sessList.some((s) => s.id === activeId);
+      if (!validCurrent) selectSession(sessList[0].id);
+    }
     const provList = pRes.data || [];
     setProviders(provList);
     if (!providerId && provList.length > 0) {
       setProviderId((provList.find((p) => p.is_default) || provList[0]).id);
     }
     setTools(rRes.data?.tools || []);
-  }, [activeId, providerId]);
+  }, [activeId, providerId, selectSession]);
 
   useEffect(() => {
     void loadMeta();
@@ -190,7 +208,7 @@ export const AiChatPanel: React.FC = () => {
       },
     });
     setSessions((prev) => [res.data, ...prev]);
-    setActiveId(res.data.id);
+    selectSession(res.data.id);
     setMessages([]);
     return res.data.id;
   };
@@ -486,7 +504,7 @@ export const AiChatPanel: React.FC = () => {
               <button
                 key={s.id}
                 type="button"
-                onClick={() => setActiveId(s.id)}
+                onClick={() => selectSession(s.id)}
                 className={`w-full rounded-md px-2.5 py-2 text-left text-xs transition ${
                   activeId === s.id
                     ? 'bg-blue-50 font-medium text-[#1677ff]'

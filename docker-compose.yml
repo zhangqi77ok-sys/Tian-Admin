@@ -253,6 +253,7 @@ services:
       NATS_URL: nats://nats:4222
       IAM_SERVICE_URL: http://iam-service:8001
       IOT_SERVICE_URL: http://iot-service:8002
+      AI_DB_PATH: /app/data/ai/harness.db
       HTTP_PROXY: ${AI_HTTP_PROXY:-http://host.docker.internal:7897}
       HTTPS_PROXY: ${AI_HTTPS_PROXY:-http://host.docker.internal:7897}
       NO_PROXY: ${AI_NO_PROXY:-localhost,127.0.0.1,iam-service,iot-service,valkey,nats,postgres,pgbouncer}
@@ -261,6 +262,8 @@ services:
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:-dev-internal-context-hmac-secret-32bytes}
     ports:
       - "${AI_PORT:-8006}:8006"
+    volumes:
+      - ai_data:/app/data/ai
     depends_on:
       valkey:
         condition: service_healthy
@@ -358,3 +361,4 @@ volumes:
   rustfs_data:
   iot_plugins:
   mosquitto_data:
+  ai_data:
