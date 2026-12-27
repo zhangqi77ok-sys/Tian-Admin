@@ -327,6 +327,29 @@ services:
       - ./ops/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
       - mosquitto_data:/mosquitto/data
 
+  iot-simulator:
+    image: adminsystem-iot-service:latest
+    container_name: tian-iot-simulator
+    restart: unless-stopped
+    command: ["python", "/app/scripts/iot_random_pusher.py"]
+    environment:
+      IOT_DATABASE_URL: postgresql://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:-ehs_dev_password}@postgres:5432/tian_iot_db
+      MQTT_HOST: mosquitto
+      MQTT_PORT: "1883"
+      MQTT_USERNAME: ${MQTT_USERNAME:-tian_iot}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-tian_iot_mqtt_pass}
+      SIM_BATCH_SIZE: "10"
+      SIM_INTERVAL_SECONDS: "300"
+    volumes:
+      - ./scripts/iot_random_pusher.py:/app/scripts/iot_random_pusher.py:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mosquitto:
+        condition: service_started
+      iot-service:
+        condition: service_started
+
   web:
     build:
       context: ./web
