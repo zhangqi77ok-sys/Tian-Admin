@@ -12,11 +12,15 @@ from tian_auth_sdk.token import sign_internal_context
 
 from iam_service.api.deps import (
     IAMContainer,
+    ensure_grantable_permissions,
+    ensure_same_root,
     get_actor_id,
     get_container,
     get_optional_actor_ctx,
     get_session,
+    is_platform_superadmin,
     require_actor_ctx,
+    require_permission,
     require_platform_superadmin,
     resolve_scoped_root_tenant_id,
 )
@@ -67,10 +71,16 @@ async def list_permissions(
 @router.post("/roles", response_model=RoleOut, status_code=201)
 async def create_role(
     payload: RoleCreate,
+    ctx: TenantContext | None = Depends(
+        require_permission("iam:role:create", "iam:role:manage")
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
     actor_id: str = Depends(get_actor_id),
 ) -> RoleOut:
+    tenant = await container.tenant_service.get_tenant(session, payload.tenant_id)
+    ensure_same_root(ctx, tenant.root_tenant_id, detail="禁止在其他集团创建角色")
+    await ensure_grantable_permissions(container, session, ctx, payload.permission_codes)
     role, perms, scopes = await container.rbac_compiler.create_role(
         session, payload, actor_id=actor_id
     )
@@ -157,10 +167,16 @@ async def get_role(
 async def update_role(
     role_id: str,
     payload: RoleUpdate,
+    ctx: TenantContext | None = Depends(
+        require_permission("iam:role:update", "iam:role:manage")
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
     actor_id: str = Depends(get_actor_id),
 ) -> RoleOut:
+    existing, _, _ = await container.rbac_compiler.get_role_details(session, role_id)
+    ensure_same_root(ctx, existing.root_tenant_id, detail="禁止修改其他集团角色")
+    await ensure_grantable_permissions(container, session, ctx, payload.permission_codes)
     role, perms, scopes, menu_ids = await container.rbac_compiler.update_role(
         session, role_id, payload, actor_id=actor_id
     )
@@ -177,10 +193,15 @@ async def update_role(
 @router.delete("/roles/{role_id}")
 async def delete_role(
     role_id: str,
+    ctx: TenantContext | None = Depends(
+        require_permission("iam:role:delete", "iam:role:manage")
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
     actor_id: str = Depends(get_actor_id),
 ) -> dict[str, str]:
+    existing, _, _ = await container.rbac_compiler.get_role_details(session, role_id)
+    ensure_same_root(ctx, existing.root_tenant_id, detail="禁止删除其他集团角色")
     await container.rbac_compiler.delete_role(session, role_id, actor_id=actor_id)
     return {"id": role_id, "status": "DELETED"}
 
@@ -199,10 +220,15 @@ async def get_role_menus(
 async def update_role_menus(
     role_id: str,
     payload: RoleMenusUpdate,
+    ctx: TenantContext | None = Depends(
+        require_permission("iam:role:assign_menus", "iam:role:manage")
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
     actor_id: str = Depends(get_actor_id),
 ) -> dict[str, list[str]]:
+    existing, _, _ = await container.rbac_compiler.get_role_details(session, role_id)
+    ensure_same_root(ctx, existing.root_tenant_id, detail="禁止修改其他集团角色菜单")
     menu_ids = await container.rbac_compiler.set_role_menus(
         session, role_id, payload.menu_ids, actor_id=actor_id
     )
@@ -212,9 +238,24 @@ async def update_role_menus(
 @router.post("/user-roles", response_model=UserRoleOut, status_code=201)
 async def assign_role_to_user(
     payload: UserRoleAssignRequest,
+    ctx: TenantContext | None = Depends(
+        require_permission("iam:user:assign_roles", "iam:user:manage")
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> UserRoleOut:
+    if ctx is not None:
+        tenant = await container.tenant_service.get_tenant(session, payload.tenant_id)
+        ensure_same_root(ctx, tenant.root_tenant_id, detail="禁止给其他集团用户分配角色")
+        # Grantor identity and anti-escalation come from the signed ctx,
+        # never from the request body (mirrors PUT /users/{id}/roles).
+        payload = payload.model_copy(
+            update={
+                "grantor_user_id": ctx.user_id,
+                "enforce_anti_escalation": payload.enforce_anti_escalation
+                or not is_platform_superadmin(ctx),
+            }
+        )
     assignment = await container.governance_service.assign_role_to_user(session, payload)
     return UserRoleOut.model_validate(assignment)
 
@@ -222,6 +263,11 @@ async def assign_role_to_user(
 @router.post("/simulator/evaluate", response_model=SimulatePermissionResponse)
 async def simulate_permission(
     payload: SimulatePermissionRequest,
+    _ctx: TenantContext | None = Depends(
+        require_permission(
+            "iam:simulator:use", "iam:simulator:evaluate", "iam:governance:manage"
+        )
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> SimulatePermissionResponse:

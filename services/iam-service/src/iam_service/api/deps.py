@@ -282,6 +282,35 @@ def require_permission(
     return _dependency
 
 
+async def ensure_grantable_permissions(
+    container: IAMContainer,
+    session: AsyncSession,
+    ctx: TenantContext | None,
+    codes: list[str] | None,
+) -> None:
+    """Delegated-admin ceiling: a non-platform actor may only put permission
+    codes they themselves hold into a role (otherwise role:manage alone is a
+    mint-any-permission escalation). Platform super admin and the explicit
+    auth-disabled dev mode are unrestricted, mirroring ensure_permission."""
+    if not codes or ctx is None or is_platform_superadmin(ctx):
+        return
+    try:
+        snapshot = await container.rbac_compiler.compile_snapshot(
+            session, ctx.user_id, ctx.effective_tenant_id
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=403, detail=f"无权执行此操作：{exc}") from exc
+    granted = set(snapshot.action_perms)
+    if "*" in granted:
+        return
+    excess = sorted(set(codes) - granted)
+    if excess:
+        raise HTTPException(
+            status_code=403,
+            detail=f"不能授予自己未持有的权限：{', '.join(excess)}",
+        )
+
+
 def ensure_same_root(
     ctx: TenantContext | None,
     target_root_tenant_id: str,

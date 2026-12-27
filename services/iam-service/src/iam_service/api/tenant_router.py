@@ -8,11 +8,13 @@ from tian_auth_sdk.context import TenantContext
 
 from iam_service.api.deps import (
     IAMContainer,
+    ensure_same_root,
     get_actor_id,
     get_container,
     get_optional_actor_ctx,
     get_session,
     is_platform_superadmin,
+    require_permission,
     resolve_scoped_root_tenant_id,
 )
 from iam_service.exceptions import CrossTenantAccessError, ValidationError
@@ -74,12 +76,16 @@ async def list_tenants(
 @router.post("", response_model=TenantOut, status_code=201)
 async def create_tenant(
     payload: TenantCreate,
-    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
+    ctx: TenantContext | None = Depends(
+        require_permission("iam:tenant:create", "iam:tenant:manage")
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
     actor_id: str = Depends(get_actor_id),
 ) -> TenantOut:
     if ctx is not None and not is_platform_superadmin(ctx):
+        if payload.is_platform:
+            raise CrossTenantAccessError("仅平台超级管理员可创建平台租户")
         if payload.parent_id is None:
             raise CrossTenantAccessError("仅平台超级管理员可创建顶级集团租户")
         parent = await container.tenant_service.get_tenant(session, payload.parent_id)
@@ -123,10 +129,15 @@ async def get_tenant_menus(
 async def update_tenant_menus(
     tenant_id: str,
     payload: TenantMenusUpdate,
+    ctx: TenantContext | None = Depends(
+        require_permission("iam:tenant:update", "iam:tenant:manage")
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
     actor_id: str = Depends(get_actor_id),
 ) -> dict[str, list[str]]:
+    tenant = await container.tenant_service.get_tenant(session, tenant_id)
+    ensure_same_root(ctx, tenant.root_tenant_id, detail="禁止修改其他集团租户菜单")
     menu_ids = await container.tenant_service.set_tenant_menus(
         session, tenant_id, payload.menu_ids, actor_id=actor_id
     )
@@ -186,10 +197,15 @@ async def check_subtree_drilldown(
 async def update_feature_flags(
     tenant_id: str,
     payload: TenantFeatureFlagsUpdate,
+    ctx: TenantContext | None = Depends(
+        require_permission("iam:tenant:update", "iam:tenant:manage")
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
     actor_id: str = Depends(get_actor_id),
 ) -> TenantOut:
+    existing = await container.tenant_service.get_tenant(session, tenant_id)
+    ensure_same_root(ctx, existing.root_tenant_id, detail="禁止修改其他集团租户配置")
     tenant = await container.tenant_service.update_feature_flags(
         session, tenant_id, payload, actor_id=actor_id
     )
@@ -200,10 +216,15 @@ async def update_feature_flags(
 async def push_role_template(
     tenant_id: str,
     payload: RoleTemplatePushRequest,
+    ctx: TenantContext | None = Depends(
+        require_permission("iam:tenant:update", "iam:tenant:manage", "iam:role:manage")
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
     actor_id: str = Depends(get_actor_id),
 ) -> list[RoleOut]:
+    existing = await container.tenant_service.get_tenant(session, tenant_id)
+    ensure_same_root(ctx, existing.root_tenant_id, detail="禁止向其他集团推送角色模板")
     roles = await container.tenant_service.push_role_template(
         session, tenant_id, payload, actor_id=actor_id
     )

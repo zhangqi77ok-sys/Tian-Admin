@@ -9,8 +9,15 @@ from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from tian_auth_sdk.context import TenantContext
 
-from iam_service.api.deps import IAMContainer, get_container, get_session
+from iam_service.api.deps import (
+    IAMContainer,
+    ensure_same_root,
+    get_container,
+    get_session,
+    require_permission,
+)
 from iam_service.exceptions import IAMError, NotFoundError
 from iam_service.models.data_deny import DataDenyRule
 from iam_service.models.rbac import UserRole
@@ -131,6 +138,7 @@ async def list_deny_rules(
 @router.post("", response_model=DataDenyRuleOut, status_code=status.HTTP_201_CREATED)
 async def create_deny_rule(
     payload: DataDenyRuleCreate,
+    ctx: TenantContext | None = Depends(require_permission("iam:governance:manage")),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> DataDenyRuleOut:
@@ -143,6 +151,7 @@ async def create_deny_rule(
     tenant = await session.get(Tenant, payload.tenant_id)
     if tenant is None:
         raise NotFoundError("租户不存在")
+    ensure_same_root(ctx, tenant.root_tenant_id, detail="禁止为其他集团创建数据限制规则")
 
     rule = DataDenyRule(
         tenant_id=tenant.id,
@@ -182,12 +191,14 @@ async def create_deny_rule(
 async def update_deny_rule(
     rule_id: str,
     payload: DataDenyRuleUpdate,
+    ctx: TenantContext | None = Depends(require_permission("iam:governance:manage")),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> DataDenyRuleOut:
     rule = await session.get(DataDenyRule, rule_id)
     if rule is None:
         raise NotFoundError("数据限制规则不存在")
+    ensure_same_root(ctx, rule.root_tenant_id, detail="禁止修改其他集团数据限制规则")
     if payload.module_key is not None:
         rule.module_key = payload.module_key
     if payload.rule_type is not None:
@@ -223,12 +234,14 @@ async def update_deny_rule(
 @router.delete("/{rule_id}")
 async def delete_deny_rule(
     rule_id: str,
+    ctx: TenantContext | None = Depends(require_permission("iam:governance:manage")),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> dict[str, Any]:
     rule = await session.get(DataDenyRule, rule_id)
     if rule is None:
         raise NotFoundError("数据限制规则不存在")
+    ensure_same_root(ctx, rule.root_tenant_id, detail="禁止删除其他集团数据限制规则")
     stype, sid, tid, rtid = rule.subject_type, rule.subject_id, rule.tenant_id, rule.root_tenant_id
     await session.delete(rule)
     await session.flush()
