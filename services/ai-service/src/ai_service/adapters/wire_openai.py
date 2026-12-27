@@ -67,74 +67,89 @@ class OpenAICompatWireAdapter:
 
         # 累积流式分片中的 tool_calls（index -> {id, name, args}）
         partial_calls: dict[int, dict[str, str]] = {}
+        attempt_bodies = [body]
+        if "tools" in body:
+            # 预备降级请求体：若上游模型（如 qwen2.5vl:7b）不支持 function calling，自动去掉 tools 无感重试
+            fallback_body = {k: v for k, v in body.items() if k not in ("tools", "tool_choice")}
+            attempt_bodies.append(fallback_body)
 
-        async with self._client.stream(
-            "POST",
-            url,
-            headers=headers,
-            json=body,
-            timeout=endpoint.timeout_seconds,
-        ) as resp:
-            if resp.status_code >= 400:
-                detail = (await resp.aread()).decode("utf-8", errors="replace")[:400]
-                raise RuntimeError(f"LLM 上游错误 ({resp.status_code}): {detail}")
+        for idx_attempt, req_body in enumerate(attempt_bodies):
+            async with self._client.stream(
+                "POST",
+                url,
+                headers=headers,
+                json=req_body,
+                timeout=endpoint.timeout_seconds,
+            ) as resp:
+                if resp.status_code >= 400:
+                    detail = (await resp.aread()).decode("utf-8", errors="replace")[:400]
+                    low_detail = detail.lower()
+                    if (
+                        resp.status_code == 400
+                        and idx_attempt == 0
+                        and len(attempt_bodies) > 1
+                        and ("does not support tools" in low_detail or "tools is not supported" in low_detail or "tool use" in low_detail)
+                    ):
+                        continue
+                    raise RuntimeError(f"LLM 上游错误 ({resp.status_code}): {detail}")
 
-            async for raw_line in resp.aiter_lines():
-                line = raw_line.strip()
-                if not line or not line.startswith("data:"):
-                    continue
-                payload_str = line[5:].strip()
-                if payload_str == "[DONE]":
-                    break
-                try:
-                    event = json.loads(payload_str)
-                except json.JSONDecodeError:
-                    continue
+                async for raw_line in resp.aiter_lines():
+                    line = raw_line.strip()
+                    if not line or not line.startswith("data:"):
+                        continue
+                    payload_str = line[5:].strip()
+                    if payload_str == "[DONE]":
+                        break
+                    try:
+                        event = json.loads(payload_str)
+                    except json.JSONDecodeError:
+                        continue
 
-                usage = event.get("usage")
-                if isinstance(usage, dict):
-                    yield WireChunk(
-                        kind="usage",
-                        prompt_tokens=int(usage.get("prompt_tokens") or 0),
-                        completion_tokens=int(usage.get("completion_tokens") or 0),
-                    )
-
-                choices = event.get("choices") or []
-                if not choices:
-                    continue
-                choice = choices[0]
-                delta = choice.get("delta") or {}
-
-                if delta.get("reasoning_content"):
-                    yield WireChunk(kind="reasoning_delta", text=str(delta["reasoning_content"]))
-                elif delta.get("reasoning"):
-                    yield WireChunk(kind="reasoning_delta", text=str(delta["reasoning"]))
-
-                if delta.get("content"):
-                    yield WireChunk(kind="text_delta", text=str(delta["content"]))
-
-                for tc_delta in delta.get("tool_calls") or []:
-                    idx = int(tc_delta.get("index", 0))
-                    buf = partial_calls.setdefault(idx, {"id": "", "name": "", "args": ""})
-                    if tc_delta.get("id"):
-                        buf["id"] = str(tc_delta["id"])
-                    fn = tc_delta.get("function") or {}
-                    if fn.get("name"):
-                        buf["name"] += str(fn["name"])
-                    if fn.get("arguments"):
-                        buf["args"] += str(fn["arguments"])
-
-                finish_reason = choice.get("finish_reason")
-                if finish_reason:
-                    for idx in sorted(partial_calls.keys()):
-                        buf = partial_calls[idx]
+                    usage = event.get("usage")
+                    if isinstance(usage, dict):
                         yield WireChunk(
-                            kind="tool_call",
-                            tool_call=WireToolCall(
-                                call_id=buf["id"] or f"call_{idx}",
-                                name=buf["name"],
-                                arguments_raw=buf["args"],
-                            ),
+                            kind="usage",
+                            prompt_tokens=int(usage.get("prompt_tokens") or 0),
+                            completion_tokens=int(usage.get("completion_tokens") or 0),
                         )
-                    partial_calls.clear()
-                    yield WireChunk(kind="finish", finish_reason=str(finish_reason))
+
+                    choices = event.get("choices") or []
+                    if not choices:
+                        continue
+                    choice = choices[0]
+                    delta = choice.get("delta") or {}
+
+                    if delta.get("reasoning_content"):
+                        yield WireChunk(kind="reasoning_delta", text=str(delta["reasoning_content"]))
+                    elif delta.get("reasoning"):
+                        yield WireChunk(kind="reasoning_delta", text=str(delta["reasoning"]))
+
+                    if delta.get("content"):
+                        yield WireChunk(kind="text_delta", text=str(delta["content"]))
+
+                    for tc_delta in delta.get("tool_calls") or []:
+                        idx = int(tc_delta.get("index", 0))
+                        buf = partial_calls.setdefault(idx, {"id": "", "name": "", "args": ""})
+                        if tc_delta.get("id"):
+                            buf["id"] = str(tc_delta["id"])
+                        fn = tc_delta.get("function") or {}
+                        if fn.get("name"):
+                            buf["name"] += str(fn["name"])
+                        if fn.get("arguments"):
+                            buf["args"] += str(fn["arguments"])
+
+                    finish_reason = choice.get("finish_reason")
+                    if finish_reason:
+                        for idx in sorted(partial_calls.keys()):
+                            buf = partial_calls[idx]
+                            yield WireChunk(
+                                kind="tool_call",
+                                tool_call=WireToolCall(
+                                    call_id=buf["id"] or f"call_{idx}",
+                                    name=buf["name"],
+                                    arguments_raw=buf["args"],
+                                ),
+                            )
+                        partial_calls.clear()
+                        yield WireChunk(kind="finish", finish_reason=str(finish_reason))
+                return
