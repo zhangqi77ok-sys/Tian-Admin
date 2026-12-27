@@ -515,7 +515,8 @@ def build_harness_router(
                 return {"ok": False, "status": resp.status_code, "latency_ms": latency_ms, "detail": resp.text[:300]}
             return {"ok": True, "status": resp.status_code, "latency_ms": latency_ms, "model": rec.model_name}
         except Exception as exc:
-            return {"ok": False, "status": 0, "latency_ms": round((time.perf_counter() - t0) * 1000, 1), "detail": str(exc)}
+            detail = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+            return {"ok": False, "status": 0, "latency_ms": round((time.perf_counter() - t0) * 1000, 1), "detail": detail}
 
     # ---------- 动态业务工具管理（无需改代码即可插拔 HTTP 工具） ----------
     @router.get("/tools/custom")
