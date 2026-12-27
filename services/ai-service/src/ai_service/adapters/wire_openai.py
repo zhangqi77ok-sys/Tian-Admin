@@ -152,4 +152,18 @@ class OpenAICompatWireAdapter:
                             )
                         partial_calls.clear()
                         yield WireChunk(kind="finish", finish_reason=str(finish_reason))
+                # 兜底：部分 OpenAI 兼容上游在流结束时丢失 finish_reason，确保已累积的 tool_calls 不被静默丢弃
+                if partial_calls:
+                    for idx in sorted(partial_calls.keys()):
+                        buf = partial_calls[idx]
+                        if buf["name"]:
+                            yield WireChunk(
+                                kind="tool_call",
+                                tool_call=WireToolCall(
+                                    call_id=buf["id"] or f"call_{idx}",
+                                    name=buf["name"],
+                                    arguments_raw=buf["args"],
+                                ),
+                            )
+                    partial_calls.clear()
                 return

@@ -180,22 +180,31 @@ class AgentPipeline:
             state.halted_reason = "MAX_STEPS_REACHED"
 
         state.final_text = "\n".join(t for t in assistant_texts if t).strip()
+        auto_charts = list(state.extras.get("auto_charts") or [])
+
+        # 防断流兜底：若模型返回空文本（如上游提前结束或工具结果过长），明确补写状态说明并推送 token，绝不出现“空白断掉”
+        if not state.final_text:
+            if auto_charts:
+                state.final_text = "已根据实时遥测数据为您生成趋势图（见上方图表），如需查看某台设备明细或指标分析请告诉我。"
+            elif state.halted_reason:
+                state.final_text = f"本次执行已中止（原因：{state.halted_reason}），请缩小查询范围或稍后重试。"
+            else:
+                state.final_text = "模型未返回有效文本内容（可能因上下文过长或上游流提前结束），请尝试补充更具体的查询条件或重试。"
+            yield PipelineEvent(type="token", data={"delta": state.final_text})
 
         # ⑫ 收尾审计：写入 ASSISTANT_MESSAGE 并触发后置 Hook（配额核销、审计日志、NATS 事件）
-        auto_charts = list(state.extras.get("auto_charts") or [])
-        if state.final_text or auto_charts:
-            await self.ledger.append(
-                session_id=state.session_id,
-                root_tenant_id=state.ctx.root_tenant_id,
-                event_type=EventType.ASSISTANT_MESSAGE,
-                payload={
-                    "content": state.final_text,
-                    "citations": state.rag_citations,
-                    "charts": auto_charts,
-                },
-                trace_id=state.ctx.trace_id,
-                tokens=state.completion_tokens,
-            )
+        await self.ledger.append(
+            session_id=state.session_id,
+            root_tenant_id=state.ctx.root_tenant_id,
+            event_type=EventType.ASSISTANT_MESSAGE,
+            payload={
+                "content": state.final_text,
+                "citations": state.rag_citations,
+                "charts": auto_charts,
+            },
+            trace_id=state.ctx.trace_id,
+            tokens=state.completion_tokens,
+        )
 
         for hook in self.registry.list_hooks():
             try:

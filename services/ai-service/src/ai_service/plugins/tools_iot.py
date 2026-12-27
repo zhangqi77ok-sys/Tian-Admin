@@ -26,7 +26,7 @@ def _build_forward_headers(ctx: ToolExecContext) -> dict[str, str]:
 
 class IotListDevicesTool:
     name = "iot.list_devices"
-    description = "查询当前租户权限范围内的 IoT 设备列表（支持关键字与在线状态筛选）"
+    description = "查询当前租户权限范围内的 IoT 设备静态清单与在线状态（不含历史时序曲线，趋势图请调用 iot.list_telemetry）"
     required_permission = "iot:device:read"
     risk_level = "LOW"
     requires_hitl = False
@@ -106,8 +106,9 @@ class IotListTelemetryTool:
 
     name = "iot.list_telemetry"
     description = (
-        "查询指定 IoT 设备的历史遥测时序数据（含温度 temperature、湿度 humidity、功率 power_kw、压力 pressure_kpa 等）。"
-        "用户要求看某个设备（如 MT-T076-D077）的数据趋势图时，必须优先调用本工具获取真实时序数据！"
+        "查询单个设备或【整体全部设备】的历史遥测时序数据（含温度 temperature、湿度 humidity、功率 power_kw、压力 pressure_kpa 等）。"
+        "只要用户要求看「趋势图 / 曲线 / 历史数据 / 整体设备数据趋势 / 某设备数据趋势」，无论是否指定设备编码，都必须优先调用本工具！"
+        "查看整体设备趋势时省略 keyword 即可。"
     )
     required_permission = "iot:device:read"
     risk_level = "LOW"
@@ -116,7 +117,7 @@ class IotListTelemetryTool:
     input_schema: dict[str, Any] = {
         "type": "object",
         "properties": {
-            "keyword": {"type": "string", "description": "设备编码或名称关键字，如 MT-T076-D077"},
+            "keyword": {"type": "string", "description": "可选：指定设备编码或名称（如 MT-T076-D077）；查整体设备趋势时留空或不传"},
             "metric_key": {"type": "string", "description": "可选指标过滤，如 temperature / humidity / power_kw / pressure_kpa"},
             "page_size": {"type": "integer", "minimum": 1, "maximum": 100},
         },
@@ -128,10 +129,12 @@ class IotListTelemetryTool:
     async def execute(self, args: dict[str, Any], ctx: ToolExecContext) -> dict[str, Any]:
         params: dict[str, Any] = {
             "page": 1,
-            "page_size": min(100, max(1, int(args.get("page_size") or 50))),
+            "page_size": min(100, max(1, int(args.get("page_size") or 60))),
         }
-        if args.get("keyword"):
-            params["keyword"] = str(args["keyword"]).strip()
+        raw_kw = str(args.get("keyword") or "").strip()
+        # 容错：模型把「整体 / 全部 / 所有 / all」误填入 keyword 时视为查全局，避免查出 0 条
+        if raw_kw and raw_kw.lower() not in ("all", "整体", "全部", "所有", "所有设备", "整体设备", "全部设备"):
+            params["keyword"] = raw_kw
         if args.get("metric_key"):
             params["metric_key"] = str(args["metric_key"]).strip()
         async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
@@ -144,7 +147,7 @@ class IotListTelemetryTool:
                 return {"error": f"iot-service 返回 {resp.status_code}", "detail": resp.text[:200]}
             data = resp.json()
 
-        # 按时间升序聚合为 metric_key -> [{time, value}]，方便小模型零幻觉直出 ```chart 趋势图
+        # 按时间升序聚合为 metric_key -> [{time, value}]；若点数过多则等步长采样，避免回填被截断
         items = list(data.get("items") or [])
         items_asc = sorted(items, key=lambda x: str(x.get("recorded_at") or ""))
         grouped: dict[str, list[dict[str, Any]]] = {}
@@ -158,9 +161,18 @@ class IotListTelemetryTool:
                 val = row.get("metric_value")
             grouped.setdefault(mk, []).append({"time": short_ts, "value": val, "unit": row.get("unit") or ""})
 
+        # 每指标最多保留 20 个均匀采样点，保证完整 JSON 回填不截断且图表清晰
+        sampled: dict[str, list[dict[str, Any]]] = {}
+        for mk, pts in grouped.items():
+            if len(pts) > 20:
+                step = len(pts) / 20
+                sampled[mk] = [pts[min(int(i * step), len(pts) - 1)] for i in range(20)]
+            else:
+                sampled[mk] = pts
+
         return {
             "total": data.get("total", len(items)),
             "returned": len(items),
-            "keyword": args.get("keyword") or "",
-            "series_by_metric": grouped,
+            "keyword": params.get("keyword") or "整体设备",
+            "series_by_metric": sampled,
         }
