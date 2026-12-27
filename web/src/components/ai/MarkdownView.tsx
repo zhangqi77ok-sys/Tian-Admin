@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Check, Copy } from 'lucide-react';
+import { AiChartBlock, parseChartSpec } from './AiChartBlock';
 
 /**
  * 富文本级安全 Markdown 渲染器（纯 React JSX，零 dangerouslySetInnerHTML，天然防 XSS）。
@@ -154,17 +155,41 @@ export const MarkdownView: React.FC<{ content: string }> = ({ content }) => {
     const line = lines[i];
     const trimmed = line.trim();
 
-    // 1. Fenced 代码块 ```lang ... ```
+    // 1. Fenced 代码块 ```lang ... ```（其中 ```chart 自动渲染为交互式趋势图）
     if (trimmed.startsWith('```')) {
       const lang = trimmed.slice(3).trim();
       const codeLines: string[] = [];
       i += 1;
-      while (i < lines.length && !lines[i].trim().startsWith('```')) {
+      let closed = false;
+      while (i < lines.length) {
+        if (lines[i].trim().startsWith('```')) {
+          closed = true;
+          i += 1;
+          break;
+        }
         codeLines.push(lines[i]);
         i += 1;
       }
-      if (i < lines.length) i += 1;
-      blocks.push(<CodeBlock key={`code-${i}`} lang={lang} code={codeLines.join('\n')} />);
+      const rawCode = codeLines.join('\n');
+      if (lang.toLowerCase() === 'chart') {
+        const spec = parseChartSpec(rawCode);
+        if (spec) {
+          blocks.push(<AiChartBlock key={`chart-${i}`} spec={spec} />);
+        } else if (!closed) {
+          blocks.push(
+            <div
+              key={`chart-loading-${i}`}
+              className="my-2.5 flex h-[120px] items-center justify-center rounded-xl border border-dashed border-blue-200 bg-blue-50/40 text-xs text-[#1677ff]"
+            >
+              图表数据生成中…
+            </div>
+          );
+        } else {
+          blocks.push(<CodeBlock key={`code-${i}`} lang={lang} code={rawCode} />);
+        }
+        continue;
+      }
+      blocks.push(<CodeBlock key={`code-${i}`} lang={lang} code={rawCode} />);
       continue;
     }
 
