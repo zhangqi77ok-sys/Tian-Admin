@@ -1,4 +1,4 @@
-"""Tree & Flat Dictionary Management and Translation API endpoints."""
+"""字典管理与翻译接口：读端点供前端缓存/翻译，写端点须持有 iam:dict:* 权限。"""
 
 from __future__ import annotations
 
@@ -6,8 +6,14 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
+from tian_auth_sdk.context import TenantContext
 
-from iam_service.api.deps import IAMContainer, get_container, get_session
+from iam_service.api.deps import (
+    IAMContainer,
+    get_container,
+    get_session,
+    require_permission,
+)
 from iam_service.schemas.system import (
     DictItemCreate,
     DictItemOut,
@@ -39,6 +45,9 @@ async def list_dict_types(
 @router.post("/types", response_model=DictTypeOut, status_code=201)
 async def create_dict_type(
     payload: DictTypeCreate,
+    _ctx: TenantContext | None = Depends(
+        require_permission("iam:dict:create", "iam:dict:manage")
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> DictTypeOut:
@@ -50,6 +59,9 @@ async def create_dict_type(
 async def update_dict_type(
     type_id: str,
     payload: DictTypeUpdate,
+    _ctx: TenantContext | None = Depends(
+        require_permission("iam:dict:update", "iam:dict:manage")
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> DictTypeOut:
@@ -60,6 +72,9 @@ async def update_dict_type(
 @router.delete("/types/{type_id}")
 async def delete_dict_type(
     type_id: str,
+    _ctx: TenantContext | None = Depends(
+        require_permission("iam:dict:delete", "iam:dict:manage")
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> dict[str, str]:
@@ -82,6 +97,9 @@ async def list_dict_items(
 @router.post("/items", response_model=DictItemOut, status_code=201)
 async def create_dict_item(
     payload: DictItemCreate,
+    _ctx: TenantContext | None = Depends(
+        require_permission("iam:dict:create", "iam:dict:manage")
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> DictItemOut:
@@ -93,6 +111,9 @@ async def create_dict_item(
 async def update_dict_item(
     item_id: str,
     payload: DictItemUpdate,
+    _ctx: TenantContext | None = Depends(
+        require_permission("iam:dict:update", "iam:dict:manage")
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> DictItemOut:
@@ -103,6 +124,9 @@ async def update_dict_item(
 @router.delete("/items/{item_id}")
 async def delete_dict_item(
     item_id: str,
+    _ctx: TenantContext | None = Depends(
+        require_permission("iam:dict:delete", "iam:dict:manage")
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> dict[str, str]:
@@ -115,7 +139,7 @@ async def get_dict_map(
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> dict[str, dict[str, dict[str, Any]]]:
-    """Return `{type_code: {value: {label, tag_color, parent_id}}}` for frontend caching."""
+    """返回 `{type_code: {value: {label, tag_color, parent_id}}}`，供前端缓存。"""
     return await container.dict_service.get_dict_map(session)
 
 
@@ -125,5 +149,5 @@ async def translate_dict_values(
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> DictTranslateResponse:
-    """Batch-translate `[{type_code, value}]` into Chinese display labels & tag colors."""
+    """把 `[{type_code, value}]` 批量翻译为中文展示标签与标签颜色。"""
     return await container.dict_service.translate_batch(session, payload)
