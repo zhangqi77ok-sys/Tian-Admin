@@ -79,6 +79,7 @@ def build_default_ontology() -> OntologyRegistry:
                 DimensionDef("product_key", "产品标识", "product_key", "string"),
                 DimensionDef("protocol_type", "接入协议", "protocol_type", "string"),
                 DimensionDef("site_name", "所属站点", "site_name", "string"),
+                DimensionDef("day", "日期", "DATE(created_at)", "datetime", filterable=False),
             ),
         )
     )
@@ -121,6 +122,7 @@ def build_default_ontology() -> OntologyRegistry:
             dimensions=(
                 DimensionDef("status", "账号状态", "status", "string"),
                 DimensionDef("dept_name", "所属部门", "dept_name", "string"),
+                DimensionDef("day", "日期", "DATE(created_at)", "datetime", filterable=False),
             ),
         )
     )
