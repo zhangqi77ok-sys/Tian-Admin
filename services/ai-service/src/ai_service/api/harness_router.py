@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 from tian_auth_sdk.token import decrypt_field, encrypt_field
 from tian_contracts.ai import HitlApprovalTicket
 
+from ai_service.adapters.authz_snapshot import IamSnapshotResolver
 from ai_service.adapters.data_qa_engine import Nl2DslQueryEngine
 from ai_service.adapters.ledger_memory import InMemorySessionLedger
 from ai_service.adapters.rag_store import ScopedInMemoryRetriever
@@ -362,9 +363,12 @@ def build_harness_router(
     *,
     hitl_tickets: dict[str, HitlApprovalTicket],
     persist_ticket_fn: Any = None,
+    snapshot_resolver: IamSnapshotResolver | None = None,
 ) -> tuple[APIRouter, HarnessRegistry]:
     """装配默认微内核注册表并返回 (FastAPI Router, HarnessRegistry)。"""
     router = APIRouter(prefix="/api/v1/ai", tags=["ai-harness"])
+    # 工具权限/部门/角色只认 IAM 授权快照，禁止硬编码全权限
+    authz_resolver = snapshot_resolver or IamSnapshotResolver()
 
     retriever = ScopedInMemoryRetriever()
     db_path = os.getenv("AI_DB_PATH", "").strip()
@@ -1110,6 +1114,7 @@ def build_harness_router(
             elif ev.event_type.value == "ASSISTANT_MESSAGE" and ev.payload.get("content"):
                 history_msgs.append({"role": "assistant", "content": str(ev.payload["content"])})
 
+        authz = await authz_resolver.resolve(request)
         ctx = ToolExecContext(
             user_id=uid,
             tenant_id=tid,
@@ -1117,7 +1122,9 @@ def build_harness_router(
             session_id=session_id,
             trace_id=trace_id,
             bearer_token=bearer,
-            permissions=frozenset({"*"}),
+            dept_ids=authz.dept_ids,
+            roles=authz.roles,
+            permissions=authz.permissions,
         )
         enabled_tools = body.enabled_tools if body.enabled_tools is not None else sess.enabled_tools
         state = RunState(
@@ -1238,6 +1245,7 @@ def build_harness_router(
     @router.post("/rag/search")
     async def search_rag_documents(body: RagSearchRequest, request: Request) -> dict[str, Any]:
         uid, tid, root_tid, bearer, trace_id = _extract_identity(request)
+        authz = await authz_resolver.resolve(request)
         ctx = ToolExecContext(
             user_id=uid,
             tenant_id=tid,
@@ -1245,7 +1253,9 @@ def build_harness_router(
             session_id="rag-search-test",
             trace_id=trace_id,
             bearer_token=bearer,
-            permissions=frozenset({"*"}),
+            dept_ids=authz.dept_ids,
+            roles=authz.roles,
+            permissions=authz.permissions,
         )
         t0 = time.perf_counter()
         hits = await retriever.search(
@@ -1364,6 +1374,7 @@ def build_harness_router(
     @router.post("/data/query-dsl")
     async def execute_nl2dsl_query(raw_dsl: dict[str, Any], request: Request) -> dict[str, Any]:
         uid, tid, root_tid, bearer, trace_id = _extract_identity(request)
+        authz = await authz_resolver.resolve(request)
         ctx = ToolExecContext(
             user_id=uid,
             tenant_id=tid,
@@ -1371,7 +1382,9 @@ def build_harness_router(
             session_id="nl2dsl-api",
             trace_id=trace_id,
             bearer_token=bearer,
-            permissions=frozenset({"*"}),
+            dept_ids=authz.dept_ids,
+            roles=authz.roles,
+            permissions=authz.permissions,
         )
         t0 = time.perf_counter()
         try:
@@ -1477,6 +1490,7 @@ def build_harness_router(
             timeout_seconds=prov.timeout_sec,
             enable_thinking=body.enable_thinking,
         )
+        authz = await authz_resolver.resolve(request)
         ctx = ToolExecContext(
             user_id=uid,
             tenant_id=tid,
@@ -1484,7 +1498,9 @@ def build_harness_router(
             session_id=session_id,
             trace_id=trace_id,
             bearer_token=bearer,
-            permissions=frozenset({"*"}),
+            dept_ids=authz.dept_ids,
+            roles=authz.roles,
+            permissions=authz.permissions,
         )
         orchestrator = MultiAgentOrchestrator(
             registry=registry,
@@ -1582,6 +1598,8 @@ def build_harness_router(
 
         sem = _asyncio.Semaphore(5)
 
+        authz = await authz_resolver.resolve(request)
+
         async def _run_case(ec: EvalCase):
             async with sem:
                 run_sid = f"eval-{uuid.uuid4().hex[:10]}"
@@ -1592,7 +1610,9 @@ def build_harness_router(
                     session_id=run_sid,
                     trace_id=f"{trace_id}-{ec.id}",
                     bearer_token=bearer,
-                    permissions=frozenset({"*"}),
+                    dept_ids=authz.dept_ids,
+                    roles=authz.roles,
+                    permissions=authz.permissions,
                 )
                 st = RunState(
                     session_id=run_sid,

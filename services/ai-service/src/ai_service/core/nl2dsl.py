@@ -163,7 +163,7 @@ def validate_dsl_query(
     raw: dict[str, Any],
     registry: OntologyRegistry,
     *,
-    user_permissions: frozenset[str] = frozenset({"*"}),
+    user_permissions: frozenset[str] = frozenset(),  # 默认无权限，须由快照显式传入
 ) -> tuple[DslQuery, EntitySchema]:
     """严格校验模型/用户传入的 DSL JSON，返回强类型 DslQuery 与命中的 EntitySchema。"""
     if not isinstance(raw, dict):

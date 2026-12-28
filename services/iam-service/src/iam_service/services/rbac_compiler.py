@@ -891,6 +891,7 @@ class RBACCompilerService:
                 perm_version=perm_version,
                 feature_flags=feature_flags,
                 action_perms=all_perms,
+                role_codes=[],
                 abac_facts=abac_facts,
                 data_scopes={
                     "hazard": subtree_scope,
@@ -1191,6 +1192,10 @@ class RBACCompilerService:
             perm_version=perm_version,
             feature_flags=feature_flags,
             action_perms=sorted(effective_action_perms),
+            role_codes=sorted(
+                {r.code for r in direct_roles}
+                | {r.code for r, _ in delegated_role_entries}
+            ),
             abac_facts=abac_facts,
             data_scopes=compiled_data_scopes,
             field_policies=compiled_field_policies,

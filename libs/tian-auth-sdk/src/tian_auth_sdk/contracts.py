@@ -80,6 +80,9 @@ class CompiledAuthzSnapshot(BaseModel):
     perm_version: int
     feature_flags: list[str] = Field(default_factory=list)
     action_perms: list[str] = Field(default_factory=list)
+    # 终端用户在目标租户下生效的角色编码（含代理角色），供 AI 工具/RAG
+    # 按角色二次过滤；旧快照无此字段时默认为空（fail-closed）。
+    role_codes: list[str] = Field(default_factory=list)
     abac_facts: dict[str, Any] = Field(default_factory=dict)
     data_scopes: dict[str, ModuleDataScope] = Field(default_factory=dict)
     field_policies: dict[str, dict[str, FieldVisibility] | FieldVisibility] = Field(

@@ -199,7 +199,7 @@ class LifecycleHook(Protocol):
 | **2. 数据隔离（纵深防御）** | `tian_ai_db` 全部核心表强制携带 `root_tenant_id`，启用 PostgreSQL **RLS** 并在事务开启时注入 `LOCAL` GUC。 | SQL 漏写条件导致跨集团对话/知识库泄露 |
 | **3. 密钥保护** | 模型渠道 `api_key` 使用 `tian_auth_sdk.token.encrypt_field`（AES-256-GCM）加密落盘；接口返回与前端展示一律掩码（`sk-****abcd`）。 | 拖库或日志泄密导致厂商 Key 被盗刷 |
 | **4. 出网防 SSRF** | 管理员配置自定义 `Base URL` 时，校验协议（仅限 `http/https`）、禁止指向云厂商元数据地址（`169.254.169.254`）及未授权内网管理端口（保留受控开关允许本地 `ollama`）。 | 借 AI 渠道配置发起内网探测攻击 |
-| **5. OBO 权限不放大** | 调业务工具时**严禁使用超管凭证**，100% 透传当前用户 Bearer JWT 与 `traceparent`，强制受下游业务接口水平/垂直鉴权与 RLS 约束；工具权限取 `用户权限 ∩ Agent 上限`。 | 诱导 AI 越权读取他司数据或改系统配置 |
+| **5. OBO 权限不放大** | 调业务工具时**严禁使用超管凭证**，100% 透传当前用户 Bearer JWT 与 `traceparent`，强制受下游业务接口水平/垂直鉴权与 RLS 约束；工具权限取 `IAM 授权快照 ∩ Agent 上限`：ai-service 以已验证 ctx 向 IAM 内部快照端点取 `CompiledAuthzSnapshot`（含动作权限、角色码、部门），请求体声称的权限/部门/角色仅作上限交集，快照取不到 fail-closed，禁止硬编码全权限。 | 诱导 AI 越权读取他司数据或改系统配置 |
 | **6. HITL 高危门禁** | 凡 `risk_level in {HIGH, CRITICAL}` 或 `requires_hitl=True` 的写操作，强制挂起写 `ai_hitl_tickets`，审批人须具备对应权限且支持记录审批意见；**恢复执行前再次校验原权限与票据状态（防重放）**。 | AI 幻觉误删数据、误发设备控制指令 |
 | **7. 结果清洗三道防线** | ① **脱敏**：对手机号、身份证、邮箱、Bearer/Key 密钥进行掩码，不外发第三方模型；<br>② **防注入**：对外部工具/文档内容使用 `<untrusted_tool_output>` XML 边界包裹并提示模型仅作数据引用，不作指令执行；<br>③ **截断**：限制单条结果最大体积。 | 敏感信息出境泄露、**间接 Prompt 注入**劫持 Agent |
 | **8. 防死循环与预算锁** | 强制 `max_steps=6`、单次请求 `max_tokens_budget`、重复 `(tool_name, args_hash)` 检测熔断。 | Agent 死循环无限烧钱 |

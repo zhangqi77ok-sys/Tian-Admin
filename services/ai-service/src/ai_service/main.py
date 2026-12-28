@@ -36,6 +36,8 @@ from tian_kernel.authz import AuthzViolationError, HybridAuthzEngine
 from tian_kernel.messaging import EventBroker, build_event_broker
 from tian_kernel.observability import FastORJSONResponse, attach_kernel_probes, configure_structured_logging
 
+from ai_service.adapters.authz_snapshot import IamSnapshotResolver
+
 AI_PLUGIN_MANIFEST = PluginManifest(
     plugin_id="ai-service",
     name="AI Gateway & MCP Agent Platform",
@@ -161,10 +163,17 @@ def _verified_identity(
     return ctx.effective_tenant_id, ctx.root_tenant_id, ctx
 
 
-def create_ai_app(*, broker: EventBroker | None = None, valkey_url: str | None = None) -> FastAPI:
+def create_ai_app(
+    *,
+    broker: EventBroker | None = None,
+    valkey_url: str | None = None,
+    snapshot_provider: Any = None,
+) -> FastAPI:
     configure_structured_logging("ai-service")
     event_broker: EventBroker = broker or build_event_broker()
     authz = HybridAuthzEngine()
+    # 工具权限/部门/角色只认 IAM 授权快照，请求体声称值仅作上限交集
+    snapshot_resolver = IamSnapshotResolver(snapshot_provider)
 
     resolved_valkey = valkey_url if valkey_url is not None else os.getenv("VALKEY_URL", "").strip()
     valkey_client: Any = None
@@ -284,6 +293,7 @@ def create_ai_app(*, broker: EventBroker | None = None, valkey_url: str | None =
     harness_router, harness_registry = build_harness_router(
         hitl_tickets=hitl_tickets,
         persist_ticket_fn=_persist_ticket,
+        snapshot_resolver=snapshot_resolver,
     )
     app.state.harness_registry = harness_registry
     app.include_router(harness_router)
@@ -357,18 +367,28 @@ def create_ai_app(*, broker: EventBroker | None = None, valkey_url: str | None =
     async def rag_search(body: RagSearchRequest, request: Request) -> dict[str, Any]:
         """租户隔离的 RAG 检索：租户只认已验证 ctx，部门/角色做预过滤。"""
         body.tenant_id, _, _ = _verified_identity(request, tenant_id=body.tenant_id)
+        resolved = await snapshot_resolver.resolve(
+            request,
+            claimed_dept_ids=body.user_dept_ids,
+            claimed_roles=body.user_roles,
+        )
         q_vec = _deterministic_embed(body.query)
-        user_depts = set(body.user_dept_ids)
-        user_roles = set(body.user_roles)
+        user_depts = set(resolved.dept_ids)
+        user_roles = set(resolved.roles)
+        is_super = "*" in resolved.permissions
 
         scored: list[tuple[float, RagChunk]] = []
         for ch in rag_chunks:
             # 严格租户边界：绝不泄漏跨租户分片
             if ch.tenant_id != body.tenant_id:
                 continue
-            if ch.allowed_dept_ids and not (user_depts & set(ch.allowed_dept_ids)):
+            if not is_super and ch.allowed_dept_ids and not (
+                user_depts & set(ch.allowed_dept_ids)
+            ):
                 continue
-            if ch.allowed_roles and not (user_roles & set(ch.allowed_roles)):
+            if not is_super and ch.allowed_roles and not (
+                user_roles & set(ch.allowed_roles)
+            ):
                 continue
             score = _cosine_similarity(q_vec, ch.embedding)
             scored.append((score, ch))
@@ -428,11 +448,14 @@ def create_ai_app(*, broker: EventBroker | None = None, valkey_url: str | None =
             agent_tool_ceiling=body.agent_tool_ceiling,
         )
 
+        resolved = await snapshot_resolver.resolve(
+            request, claimed_permissions=body.human_permissions
+        )
         try:
             await authz.authorize(
                 ctx,
                 permission=tool.required_permission,
-                granted_permissions=set(body.human_permissions),
+                granted_permissions=set(resolved.permissions),
                 tool_name=tool.name,
             )
         except AuthzViolationError as exc:

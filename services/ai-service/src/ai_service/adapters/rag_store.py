@@ -205,15 +205,20 @@ class ScopedInMemoryRetriever:
         """执行强隔离混合检索：预过滤 → 向量/BM25 双路召回 → RRF 融合 → 重排 → 父子去重。"""
         user_depts = set(ctx.dept_ids)
         user_roles = set(ctx.roles)
+        is_super = "*" in ctx.permissions  # 平台超管快照含 *，不受部门/角色限制
 
         # 1. 强隔离预过滤（root_tenant_id + 部门 + 角色）
         candidates: list[StoredChunk] = []
         for ch in self._chunks:
             if ch.root_tenant_id != ctx.root_tenant_id:
                 continue
-            if ch.allowed_dept_ids and not (user_depts & ch.allowed_dept_ids):
+            if not is_super and ch.allowed_dept_ids and not (
+                user_depts & ch.allowed_dept_ids
+            ):
                 continue
-            if ch.allowed_roles and not (user_roles & ch.allowed_roles):
+            if not is_super and ch.allowed_roles and not (
+                user_roles & ch.allowed_roles
+            ):
                 continue
             candidates.append(ch)
 

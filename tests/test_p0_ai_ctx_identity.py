@@ -20,6 +20,7 @@ import pytest
 from ai_service.main import create_ai_app
 from fastapi import HTTPException, Request
 from tian_auth_sdk.context import ActorType, TenantContext
+from tian_auth_sdk.contracts import CompiledAuthzSnapshot
 from tian_auth_sdk.token import sign_internal_context
 from tian_kernel.messaging import InMemoryEventBroker
 
@@ -43,13 +44,31 @@ def _signed(user_id: str = "u_a", tenant_id: str = "t_a", root: str = "root_a",
     return {"X-Internal-Context": sign_internal_context(ctx, INTERNAL_SECRET)}
 
 
+class _FakeProvider:
+    """模拟 IAM 快照：u_a 持有 forms:record:write（第二十二轮起 MCP 只认快照）。"""
+
+    async def get_snapshot(self, user_id, effective_tenant_id, *, expected_perm_version=None):
+        return CompiledAuthzSnapshot(
+            user_id=user_id,
+            actor_tenant_id=effective_tenant_id,
+            root_tenant_id="root_a",
+            effective_tenant_id=effective_tenant_id,
+            effective_tenant_path="/root_a/t_a/",
+            db_shard_key="shard_01",
+            perm_version=1,
+            action_perms=["forms:record:read", "forms:record:write"],
+        )
+
+
 @pytest.fixture
 async def client(monkeypatch):
     monkeypatch.setenv("SERVICE_AUTH_REQUIRED", "true")
     monkeypatch.setenv("JWT_SECRET", JWT_SECRET)
     monkeypatch.setenv("INTERNAL_AUTH_SECRET", INTERNAL_SECRET)
     monkeypatch.delenv("AI_DB_PATH", raising=False)
-    app = create_ai_app(broker=InMemoryEventBroker(), valkey_url="")
+    app = create_ai_app(
+        broker=InMemoryEventBroker(), valkey_url="", snapshot_provider=_FakeProvider()
+    )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://ai"
     ) as cli:
