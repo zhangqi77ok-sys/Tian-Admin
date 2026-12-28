@@ -1,4 +1,4 @@
-"""动态表单管理接口：定义写端点须持有 sys:form:* 权限并锁定本集团，单据端点另行治理。"""
+"""动态表单管理接口：定义写端点须持有 sys:form:* 权限，单据端点身份只认签名 ctx 并锁定本集团。"""
 
 from __future__ import annotations
 
@@ -14,10 +14,15 @@ from tian_auth_sdk.context import TenantContext
 
 from iam_service.api.deps import (
     IAMContainer,
+    ensure_authenticated_or_dev,
+    ensure_permission,
     ensure_same_root,
     get_container,
+    get_optional_actor_ctx,
     get_session,
+    is_platform_superadmin,
     require_permission,
+    resolve_actor_id,
 )
 from iam_service.exceptions import ConflictError, IAMError, NotFoundError
 from iam_service.models.form import FormDefinition, FormRecord
@@ -282,7 +287,7 @@ async def publish_form_definition(
     if form_def is None:
         raise NotFoundError("表单定义不存在")
     ensure_same_root(ctx, form_def.root_tenant_id)
-    # Deprecate older published versions of same (tenant_id, form_key)
+    # 同一 (tenant_id, form_key) 的旧已发布版本降级为已废弃
     others = list(
         (
             await session.execute(
@@ -348,9 +353,18 @@ async def list_form_records(
     tenant_id: str | None = Query(default=None),
     form_key: str | None = Query(default=None),
     biz_status: str | None = Query(default=None),
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
 ) -> list[FormRecordOut]:
+    ensure_authenticated_or_dev(ctx)
     stmt = select(FormRecord).order_by(FormRecord.created_at.desc())
+    if ctx is not None and not is_platform_superadmin(ctx):
+        # 非平台用户只看本集团单据，tenant_id 参数也不能越界探测
+        stmt = stmt.where(FormRecord.root_tenant_id == ctx.root_tenant_id)
+        if tenant_id:
+            tenant = await session.get(Tenant, tenant_id)
+            if tenant is not None:
+                ensure_same_root(ctx, tenant.root_tenant_id)
     if tenant_id:
         stmt = stmt.where(FormRecord.tenant_id == tenant_id)
     if form_key:
@@ -364,13 +378,18 @@ async def list_form_records(
 @router.post("/records", response_model=FormRecordOut, status_code=status.HTTP_201_CREATED)
 async def create_form_record(
     payload: FormRecordCreate,
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> FormRecordOut:
-    # Find latest published form definition for tenant (or root fallback)
+    ensure_authenticated_or_dev(ctx)
+    # 查找该集团最新已发布表单定义（集团内共享）
     tenant = await session.get(Tenant, payload.tenant_id)
     if tenant is None:
         raise NotFoundError("租户不存在")
+    ensure_same_root(ctx, tenant.root_tenant_id)
+    # 填报人只认签名 ctx，请求体 reporter_id 不可冒充他人
+    reporter_id = resolve_actor_id(ctx, payload.reporter_id)
 
     stmt = (
         select(FormDefinition)
@@ -399,7 +418,7 @@ async def create_form_record(
         record_no=record_no,
         title=payload.title,
         biz_status="DRAFT",
-        reporter_id=payload.reporter_id,
+        reporter_id=reporter_id,
         form_data=payload.form_data,
     )
     session.add(rec)
@@ -408,7 +427,7 @@ async def create_form_record(
         session,
         tenant_id=tenant.id,
         root_tenant_id=tenant.root_tenant_id,
-        actor_id=payload.reporter_id,
+        actor_id=reporter_id,
         action="FORM_RECORD_CREATE",
         resource_type="FORM_RECORD",
         resource_id=rec.id,
@@ -437,9 +456,10 @@ async def create_form_record(
                 biz_type="FORM_RECORD",
                 biz_id=rec.id,
                 title=payload.title,
-                initiator_id=payload.reporter_id,
+                initiator_id=reporter_id,
                 variables=payload.form_data,
             ),
+            ctx=ctx,
             session=session,
             container=container,
         )
@@ -448,10 +468,16 @@ async def create_form_record(
 
 
 @router.get("/records/{record_id}", response_model=FormRecordOut)
-async def get_form_record(record_id: str, session: AsyncSession = Depends(get_session)) -> FormRecordOut:
+async def get_form_record(
+    record_id: str,
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
+    session: AsyncSession = Depends(get_session),
+) -> FormRecordOut:
+    ensure_authenticated_or_dev(ctx)
     rec = await session.get(FormRecord, record_id)
     if rec is None:
         raise NotFoundError("单据不存在")
+    ensure_same_root(ctx, rec.root_tenant_id)
     return _rec_to_out(rec)
 
 
@@ -459,11 +485,18 @@ async def get_form_record(record_id: str, session: AsyncSession = Depends(get_se
 async def update_form_record(
     record_id: str,
     payload: FormRecordUpdate,
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
+    container: IAMContainer = Depends(get_container),
 ) -> FormRecordOut:
+    ensure_authenticated_or_dev(ctx)
     rec = await session.get(FormRecord, record_id)
     if rec is None:
         raise NotFoundError("单据不存在")
+    ensure_same_root(ctx, rec.root_tenant_id)
+    if ctx is not None and not is_platform_superadmin(ctx) and rec.reporter_id != ctx.user_id:
+        # 非填报人改单据须持有表单管理权限，普通同集团用户不可篡改他人单据
+        await ensure_permission(container, session, ctx, "sys:form:manage")
     if payload.row_version is not None and rec.row_version != payload.row_version:
         raise ConflictError("单据已被他人修改，请刷新后重试", code="OPTIMISTIC_LOCK_CONFLICT")
     if payload.form_data is not None:
@@ -475,4 +508,6 @@ async def update_form_record(
         rec.title = payload.title
     rec.row_version += 1
     await session.flush()
+    # flush 后服务端 onupdate 的 updated_at 已过期，须 refresh 才能同步读取
+    await session.refresh(rec)
     return _rec_to_out(rec)

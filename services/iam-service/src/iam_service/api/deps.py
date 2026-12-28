@@ -1,4 +1,4 @@
-"""FastAPI dependency container and session / auth context helpers for iam-service."""
+"""iam-service 的 FastAPI 依赖容器与会话/鉴权上下文辅助函数。"""
 
 from __future__ import annotations
 
@@ -317,8 +317,26 @@ def ensure_same_root(
     *,
     detail: str = "禁止跨集团操作其他租户数据",
 ) -> None:
-    """Horizontal-escalation guard: non-platform actors stay in their root tenant."""
+    """水平越权防线：非平台操作者只能在本集团 root 内操作。"""
     if ctx is None or is_platform_superadmin(ctx):
         return
     if target_root_tenant_id != ctx.root_tenant_id:
         raise HTTPException(status_code=403, detail=detail)
+
+
+def ensure_authenticated_or_dev(ctx: TenantContext | None) -> None:
+    """业务端点身份防线：生产模式（SERVICE_AUTH_REQUIRED=true）无签名 ctx 一律 401。
+
+    显式关闭鉴权的本地开发模式保持兼容（与中间件 fail-open 一致），
+    该默认改 fail-closed 是路线图下一项 P0，此处不提前改变开发体验。
+    """
+    if ctx is None and service_auth_required():
+        raise HTTPException(status_code=401, detail="Authentication required.")
+
+
+def resolve_actor_id(ctx: TenantContext | None, claimed_id: str) -> str:
+    """身份只认签名 ctx：请求体里的 reporter/initiator/actor 一律被覆盖。
+
+    仅在无 ctx 的本地开发模式下回退到请求体声明值，保持旧调试路径可用。
+    """
+    return ctx.user_id if ctx is not None else claimed_id

@@ -1,4 +1,4 @@
-"""流程引擎管理接口：定义写端点须持有 sys:wf:* 权限并锁定本集团，实例/任务端点另行治理。"""
+"""流程引擎接口：定义写端点须持有 sys:wf:* 权限；实例/任务身份只认签名 ctx，任务仅处理人可办。"""
 
 from __future__ import annotations
 
@@ -13,12 +13,17 @@ from tian_auth_sdk.context import TenantContext
 
 from iam_service.api.deps import (
     IAMContainer,
+    ensure_authenticated_or_dev,
+    ensure_permission,
     ensure_same_root,
     get_container,
+    get_optional_actor_ctx,
     get_session,
+    is_platform_superadmin,
     require_permission,
+    resolve_actor_id,
 )
-from iam_service.exceptions import ConflictError, IAMError, NotFoundError
+from iam_service.exceptions import ConflictError, ForbiddenError, IAMError, NotFoundError
 from iam_service.models.base import new_id
 from iam_service.models.form import FormRecord
 from iam_service.models.org import Department
@@ -32,7 +37,7 @@ router = APIRouter(prefix="/api/v1/workflows", tags=["workflows"])
 
 
 def _normalize_graph_dsl(raw_dsl: dict[str, Any] | None) -> dict[str, Any]:
-    """Guarantee every persisted workflow node has valid id, type, data, and {x, y} position."""
+    """保证每个落库流程节点都有合法的 id、type、data 与 {x, y} 坐标。"""
     dsl = raw_dsl if isinstance(raw_dsl, dict) else {}
     raw_nodes = dsl.get("nodes") if isinstance(dsl.get("nodes"), list) else []
     raw_edges = dsl.get("edges") if isinstance(dsl.get("edges"), list) else []
@@ -187,6 +192,29 @@ async def _user_name_map(session: AsyncSession, user_ids: set[str]) -> dict[str,
     return {u.id: u.display_name for u in rows}
 
 
+async def _filter_same_root_users(
+    session: AsyncSession, user_ids: list[str], root_tenant_id: str
+) -> list[str]:
+    """审批人归属防线：只保留本集团在职用户，跨集团/不存在/停用账号一律剔除。"""
+    if not user_ids:
+        return []
+    rows = list(
+        (
+            await session.execute(
+                select(User.id).where(
+                    User.id.in_(user_ids),
+                    User.root_tenant_id == root_tenant_id,
+                    User.status == "ACTIVE",
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    allowed = set(rows)
+    return [uid for uid in user_ids if uid in allowed]
+
+
 async def _resolve_assignees(
     session: AsyncSession,
     node_data: dict[str, Any],
@@ -206,7 +234,11 @@ async def _resolve_assignees(
     if assignee_type == "INITIATOR":
         return [initiator_id]
     if assignee_type == "USER" and assignee_ids:
-        return [str(x) for x in assignee_ids]
+        resolved = await _filter_same_root_users(
+            session, [str(x) for x in assignee_ids], root_tenant_id
+        )
+        if resolved:
+            return resolved
     if assignee_type == "FORM_FIELD" and field_key and variables:
         raw_val = variables.get(field_key)
         if raw_val:
@@ -220,11 +252,13 @@ async def _resolve_assignees(
                     await session.execute(
                         select(User).where(
                             (User.id == sval) | (User.username == sval),
+                            User.root_tenant_id == root_tenant_id,
                             User.status == "ACTIVE",
                         )
                     )
                 ).scalars().first()
-                resolved.append(user.id if user is not None else sval)
+                if user is not None:
+                    resolved.append(user.id)
             if resolved:
                 return resolved
     if assignee_type == "ROLE" and role_code:
@@ -242,6 +276,7 @@ async def _resolve_assignees(
                 .scalars()
                 .all()
             )
+            uids = await _filter_same_root_users(session, uids, root_tenant_id)
             if uids:
                 return uids
     if assignee_type == "POSITION" and (position_code or assignee_ids):
@@ -261,6 +296,7 @@ async def _resolve_assignees(
                 .scalars()
                 .all()
             )
+            uids = await _filter_same_root_users(session, uids, root_tenant_id)
             if uids:
                 return uids
     if assignee_type == "DEPARTMENT" and (dept_id or assignee_ids):
@@ -268,7 +304,11 @@ async def _resolve_assignees(
         uids = list(
             (
                 await session.execute(
-                    select(User.id).where(User.dept_id == target_dept, User.status == "ACTIVE")
+                    select(User.id).where(
+                        User.dept_id == target_dept,
+                        User.root_tenant_id == root_tenant_id,
+                        User.status == "ACTIVE",
+                    )
                 )
             )
             .scalars()
@@ -287,6 +327,7 @@ async def _resolve_assignees(
                 await session.execute(
                     select(User.id).where(
                         User.dept_id.in_(search_dept_ids),
+                        User.root_tenant_id == root_tenant_id,
                         User.id != initiator_id,
                         User.status == "ACTIVE",
                     )
@@ -294,7 +335,7 @@ async def _resolve_assignees(
             ).scalars().first()
             if mgr:
                 return [mgr]
-    # Fallback: first active user in root tenant so workflow never deadlocks in demo
+    # 兜底：本集团首位在职用户，避免演示流程无人处理而死锁
     fallback = (
         await session.execute(
             select(User.id).where(User.root_tenant_id == root_tenant_id, User.status == "ACTIVE")
@@ -320,7 +361,7 @@ def _next_nodes(graph: dict[str, Any], current_node_id: str, variables: dict[str
         if not cond or cond.lower() in ("default", "默认"):
             default_targets.append(target)
             continue
-        # Safe simple comparison parser: `field >= 3`, `field == foo`, `field > 1000`
+        # 安全的简单比较解析：`field >= 3`、`field == foo`、`field > 1000`
         if _eval_simple_condition(cond, variables):
             matched.append(target)
     return matched if matched else default_targets
@@ -359,7 +400,7 @@ async def _spawn_for_nodes(
     inst: WfInstance,
     target_nodes: list[dict],
 ) -> tuple[bool, list[str]]:
-    """Advance graph from target_nodes. Returns (finished, active_node_ids)."""
+    """从 target_nodes 推进流程图，返回（是否结束，活跃节点 id 列表）。"""
     queue = list(target_nodes)
     active_ids: list[str] = []
     visited: set[str] = set()
@@ -413,7 +454,7 @@ async def _sync_form_record_status(
     if inst.biz_type != "FORM_RECORD":
         return
     rec = await session.get(FormRecord, inst.biz_id)
-    if rec is not None:
+    if rec is not None and rec.root_tenant_id == inst.root_tenant_id:
         rec.biz_status = biz_status
         rec.workflow_inst_id = inst.id
 
@@ -578,12 +619,28 @@ async def delete_wf_definition(
 @router.post("/instances/start", response_model=WfInstanceOut, status_code=status.HTTP_201_CREATED)
 async def start_workflow_instance(
     payload: WfStartRequest,
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> WfInstanceOut:
+    ensure_authenticated_or_dev(ctx)
     tenant = await session.get(Tenant, payload.tenant_id)
     if tenant is None:
         raise NotFoundError("租户不存在")
+    ensure_same_root(ctx, tenant.root_tenant_id)
+    # 发起人只认签名 ctx，请求体 initiator_id 不可冒充他人
+    initiator_id = resolve_actor_id(ctx, payload.initiator_id)
+    if payload.biz_type == "FORM_RECORD":
+        # 绑定单据须同集团；非填报人替他人单据发起流程须持有流程管理权限
+        rec = await session.get(FormRecord, payload.biz_id)
+        if rec is not None:
+            ensure_same_root(ctx, rec.root_tenant_id)
+            if (
+                ctx is not None
+                and not is_platform_superadmin(ctx)
+                and rec.reporter_id != ctx.user_id
+            ):
+                await ensure_permission(container, session, ctx, "sys:wf:manage")
     wf_def = (
         await session.execute(
             select(WfDefinition)
@@ -620,7 +677,7 @@ async def start_workflow_instance(
         biz_type=payload.biz_type,
         biz_id=payload.biz_id,
         title=payload.title,
-        initiator_id=payload.initiator_id,
+        initiator_id=initiator_id,
         status="RUNNING",
         current_node_ids=[],
         variables=payload.variables,
@@ -643,7 +700,7 @@ async def start_workflow_instance(
         session,
         tenant_id=tenant.id,
         root_tenant_id=tenant.root_tenant_id,
-        actor_id=payload.initiator_id,
+        actor_id=initiator_id,
         action="WF_INSTANCE_START",
         resource_type="WF_INSTANCE",
         resource_id=inst.id,
@@ -702,9 +759,18 @@ async def _build_instance_out(session: AsyncSession, inst: WfInstance) -> WfInst
 async def list_wf_instances(
     tenant_id: str | None = Query(default=None),
     status_filter: str | None = Query(default=None, alias="status"),
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
 ) -> list[WfInstanceOut]:
+    ensure_authenticated_or_dev(ctx)
     stmt = select(WfInstance).order_by(WfInstance.started_at.desc())
+    if ctx is not None and not is_platform_superadmin(ctx):
+        # 非平台用户只看本集团实例，tenant_id 参数也不能越界探测
+        stmt = stmt.where(WfInstance.root_tenant_id == ctx.root_tenant_id)
+        if tenant_id:
+            tenant = await session.get(Tenant, tenant_id)
+            if tenant is not None:
+                ensure_same_root(ctx, tenant.root_tenant_id)
     if tenant_id:
         stmt = stmt.where(WfInstance.tenant_id == tenant_id)
     if status_filter:
@@ -715,16 +781,23 @@ async def list_wf_instances(
 
 @router.get("/instances/{instance_id}", response_model=WfInstanceOut)
 async def get_wf_instance(
-    instance_id: str, session: AsyncSession = Depends(get_session)
+    instance_id: str,
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
+    session: AsyncSession = Depends(get_session),
 ) -> WfInstanceOut:
+    ensure_authenticated_or_dev(ctx)
     inst = await session.get(WfInstance, instance_id)
     if inst is None:
         raise NotFoundError("流程实例不存在")
+    ensure_same_root(ctx, inst.root_tenant_id)
     return await _build_instance_out(session, inst)
 
 
 async def _list_tasks_by_status(
-    session: AsyncSession, assignee_id: str | None, statuses: tuple[str, ...]
+    session: AsyncSession,
+    assignee_id: str | None,
+    statuses: tuple[str, ...],
+    ctx: TenantContext | None = None,
 ) -> list[WfTaskOut]:
     stmt = (
         select(WfTask, WfInstance)
@@ -732,7 +805,13 @@ async def _list_tasks_by_status(
         .where(WfTask.status.in_(statuses))
         .order_by(WfTask.created_at.desc())
     )
-    if assignee_id:
+    if ctx is not None and not is_platform_superadmin(ctx):
+        # 待办/已办只认签名 ctx 本人，assignee_id 参数不可查他人任务
+        stmt = stmt.where(
+            WfTask.root_tenant_id == ctx.root_tenant_id,
+            WfTask.assignee_id == ctx.user_id,
+        )
+    elif assignee_id:
         stmt = stmt.where(WfTask.assignee_id == assignee_id)
     rows = list((await session.execute(stmt)).all())
     names = await _user_name_map(session, {t.assignee_id for t, _ in rows})
@@ -762,29 +841,42 @@ async def _list_tasks_by_status(
 @router.get("/tasks/todo", response_model=list[WfTaskOut])
 async def list_todo_tasks(
     assignee_id: str | None = Query(default=None),
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
 ) -> list[WfTaskOut]:
-    return await _list_tasks_by_status(session, assignee_id, ("PENDING",))
+    ensure_authenticated_or_dev(ctx)
+    return await _list_tasks_by_status(session, assignee_id, ("PENDING",), ctx)
 
 
 @router.get("/tasks/done", response_model=list[WfTaskOut])
 async def list_done_tasks(
     assignee_id: str | None = Query(default=None),
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
 ) -> list[WfTaskOut]:
-    return await _list_tasks_by_status(session, assignee_id, ("APPROVED", "REJECTED", "DELEGATED"))
+    ensure_authenticated_or_dev(ctx)
+    return await _list_tasks_by_status(
+        session, assignee_id, ("APPROVED", "REJECTED", "DELEGATED"), ctx
+    )
 
 
 @router.post("/tasks/{task_id}/action", response_model=WfInstanceOut)
 async def handle_task_action(
     task_id: str,
     payload: WfTaskActionRequest,
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> WfInstanceOut:
+    ensure_authenticated_or_dev(ctx)
     task = await session.get(WfTask, task_id)
     if task is None:
         raise NotFoundError("审批任务不存在")
+    ensure_same_root(ctx, task.root_tenant_id)
+    # 审批人只认签名 ctx 且必须是任务处理人，请求体 actor_id 不可冒充
+    actor_id = resolve_actor_id(ctx, payload.actor_id)
+    if ctx is not None and not is_platform_superadmin(ctx) and task.assignee_id != ctx.user_id:
+        raise ForbiddenError("仅任务处理人可审批该任务", code="TASK_NOT_ASSIGNEE")
     if task.status != "PENDING":
         raise ConflictError("该审批任务已处理", code="TASK_ALREADY_PROCESSED")
     inst = await session.get(WfInstance, task.instance_id)
@@ -797,10 +889,33 @@ async def handle_task_action(
     if action == "DELEGATE":
         if not payload.delegate_to_user_id:
             raise IAMError("转办必须指定目标审批人", code="MISSING_DELEGATE_USER", status_code=400)
+        # 转办目标须为同集团在职用户，防止任务被转给外集团账号处理
+        delegate = await session.get(User, payload.delegate_to_user_id)
+        if (
+            delegate is None
+            or delegate.root_tenant_id != task.root_tenant_id
+            or delegate.status != "ACTIVE"
+        ):
+            raise ForbiddenError("转办目标必须是同集团在职用户", code="DELEGATE_TARGET_INVALID")
         task.original_assignee_id = task.assignee_id
         task.assignee_id = payload.delegate_to_user_id
         task.action_comment = payload.comment or "已转办"
         await session.flush()
+        await container.audit_service.append_log(
+            session,
+            tenant_id=inst.tenant_id,
+            root_tenant_id=inst.root_tenant_id,
+            actor_id=actor_id,
+            action="WF_TASK_DELEGATE",
+            resource_type="WF_TASK",
+            resource_id=task.id,
+            after_snapshot={
+                "instance_id": inst.id,
+                "node_name": task.node_name,
+                "delegate_to_user_id": payload.delegate_to_user_id,
+                "comment": payload.comment,
+            },
+        )
         return await _build_instance_out(session, inst)
 
     siblings = list(
@@ -834,7 +949,7 @@ async def handle_task_action(
         task.action_comment = payload.comment
         task.completed_at = now
         if task.approval_mode == "AND_SIGN" and siblings:
-            # Wait for remaining co-signers
+            # 会签：等待其余处理人全部同意
             pass
         else:
             for s in siblings:
@@ -856,7 +971,7 @@ async def handle_task_action(
         session,
         tenant_id=inst.tenant_id,
         root_tenant_id=inst.root_tenant_id,
-        actor_id=payload.actor_id,
+        actor_id=actor_id,
         action=f"WF_TASK_{action}",
         resource_type="WF_TASK",
         resource_id=task.id,
@@ -869,11 +984,18 @@ async def handle_task_action(
 async def withdraw_instance(
     instance_id: str,
     payload: WfWithdrawRequest,
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
+    container: IAMContainer = Depends(get_container),
 ) -> WfInstanceOut:
+    ensure_authenticated_or_dev(ctx)
     inst = await session.get(WfInstance, instance_id)
     if inst is None:
         raise NotFoundError("流程实例不存在")
+    ensure_same_root(ctx, inst.root_tenant_id)
+    if ctx is not None and not is_platform_superadmin(ctx) and inst.initiator_id != ctx.user_id:
+        # 非发起人撤回须持有流程管理权限，请求体 actor_id 不可冒充发起人
+        await ensure_permission(container, session, ctx, "sys:wf:manage")
     if inst.status != "RUNNING":
         raise ConflictError("仅运行中的流程可撤回", code="INSTANCE_NOT_RUNNING")
     now = datetime.now(UTC)
