@@ -178,7 +178,7 @@ uv run python scripts/migrate_all.py --check
 > - 不要开启 `AUTO_SEED_DEMO`，不要设置 `TIAN_ALLOW_DEV_SECRETS=true`（仅本机开发）；历史环境若种过演示账号，须删除/改密；
 > - 服务鉴权默认开启（fail-closed，未设置 `SERVICE_AUTH_REQUIRED` 即要求登录），不要在共享/生产环境设为 `false`。
 > - 签名内部上下文（`X-Internal-Context`）只供服务间逐请求传播、默认 300 秒过期，不下发浏览器（浏览器凭 JWT 调用各服务）；`/internal/v1/*` 内部端点只接受签名上下文，升级后旧格式上下文一律失效。
-> - PostgreSQL 行级安全（RLS）对全部带 `root_tenant_id` 的 IAM 表启用 `FORCE` 且策略 fail-closed：GUC 未设置不放行，子树读不跨集团，只有平台超管/SYSTEM/显式系统路径（登录、迁移、种子）才 bypass。注意超级用户连接仍绕过 RLS——真实部署的应用服务必须以非超级用户、无 `BYPASSRLS` 的角色连库（Compose 当前仍以 `POSTGRES_USER` 连接，非超级用户应用角色与 PgBouncer `auth_query` 接线在路线图下一轮），迁移与 bootstrap 才用属主/管理员角色。
+> - PostgreSQL 行级安全（RLS）对全部带 `root_tenant_id` 的 IAM 表启用 `FORCE` 且策略 fail-closed：GUC 未设置不放行，子树读不跨集团，只有平台超管/SYSTEM/显式系统路径（登录、迁移、种子）才 bypass。超级用户连接会绕过 RLS，因此 Compose 中应用服务一律以迁移器自动开通的非超级用户、无 `BYPASSRLS` 应用角色 `APP_DB_USER`（默认 `tian_app`，只给 DML 与序列权限）连库，只有 db-migrator 以属主 `POSTGRES_USER` 直连 PostgreSQL 做迁移、bootstrap 与角色开通；PgBouncer 只持有 `auth_query` 查询角色口令，经 `pgbouncer_get_auth` 查询应用角色口令哈希，属主不能借连接池登录。三个数据库口令（属主/应用/查询角色）必须互不相同，缺失或相同迁移器会拒绝启动。
 
 ## 文档
 

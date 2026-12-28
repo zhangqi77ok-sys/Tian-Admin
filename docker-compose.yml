@@ -25,8 +25,13 @@ services:
     environment:
       DB_HOST: postgres
       DB_PORT: "5432"
-      DB_USER: ${POSTGRES_USER:-ehs}
-      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD_required_see_env_example}
+      # 只持有 auth_query 查询角色口令；应用角色口令哈希经
+      # pgbouncer_get_auth 从 PostgreSQL 查询，不进连接池配置。
+      DB_USER: ${PGBOUNCER_AUTH_USER:-pgbouncer_auth}
+      DB_PASSWORD: ${PGBOUNCER_AUTH_PASSWORD:?PGBOUNCER_AUTH_PASSWORD_required_see_env_example}
+      AUTH_USER: ${PGBOUNCER_AUTH_USER:-pgbouncer_auth}
+      AUTH_QUERY: SELECT usename, passwd FROM public.pgbouncer_get_auth($1)
+      AUTH_DBNAME: postgres
       POOL_MODE: transaction
       MAX_CLIENT_CONN: "2000"
       DEFAULT_POOL_SIZE: "40"
@@ -110,7 +115,11 @@ services:
     restart: "no"
     command: ["python", "scripts/migrate_all.py"]
     environment:
-      IAM_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD_required_see_env_example}@pgbouncer:5432/ehs_iam_catalog_db
+      IAM_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD_required_see_env_example}@postgres:5432/ehs_iam_catalog_db
+      APP_DB_USER: ${APP_DB_USER:-tian_app}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?APP_DB_PASSWORD_required_see_env_example}
+      PGBOUNCER_AUTH_USER: ${PGBOUNCER_AUTH_USER:-pgbouncer_auth}
+      PGBOUNCER_AUTH_PASSWORD: ${PGBOUNCER_AUTH_PASSWORD:?PGBOUNCER_AUTH_PASSWORD_required_see_env_example}
       SERVICE_AUTH_REQUIRED: ${SERVICE_AUTH_REQUIRED:-true}
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:?INTERNAL_AUTH_SECRET_required_see_env_example}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET_required_see_env_example}
@@ -130,7 +139,7 @@ services:
     restart: unless-stopped
     command: ["uvicorn", "iam_service.asgi:app", "--host", "0.0.0.0", "--port", "8001"]
     environment:
-      IAM_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD_required_see_env_example}@pgbouncer:5432/ehs_iam_catalog_db
+      IAM_DATABASE_URL: postgresql+asyncpg://${APP_DB_USER:-tian_app}:${APP_DB_PASSWORD:?APP_DB_PASSWORD_required_see_env_example}@pgbouncer:5432/ehs_iam_catalog_db
       SERVICE_AUTH_REQUIRED: ${SERVICE_AUTH_REQUIRED:-true}
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:?INTERNAL_AUTH_SECRET_required_see_env_example}
       IAM_INTERNAL_CONTEXT_SECRET: ${INTERNAL_AUTH_SECRET:?INTERNAL_AUTH_SECRET_required_see_env_example}
@@ -172,7 +181,7 @@ services:
     restart: unless-stopped
     command: ["uvicorn", "form_service.asgi:app", "--host", "0.0.0.0", "--port", "8003"]
     environment:
-      FORM_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD_required_see_env_example}@postgres:5432/tian_form_db
+      FORM_DATABASE_URL: postgresql+asyncpg://${APP_DB_USER:-tian_app}:${APP_DB_PASSWORD:?APP_DB_PASSWORD_required_see_env_example}@postgres:5432/tian_form_db
       AUTO_CREATE_SCHEMA: "true"
       NATS_URL: nats://nats:4222
       SERVICE_AUTH_REQUIRED: ${SERVICE_AUTH_REQUIRED:-true}
@@ -181,6 +190,8 @@ services:
     ports:
       - "${FORM_PORT:-8003}:8003"
     depends_on:
+      db-migrator:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       nats:
@@ -200,7 +211,7 @@ services:
     restart: unless-stopped
     command: ["uvicorn", "workflow_service.asgi:app", "--host", "0.0.0.0", "--port", "8004"]
     environment:
-      WORKFLOW_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD_required_see_env_example}@postgres:5432/tian_workflow_db
+      WORKFLOW_DATABASE_URL: postgresql+asyncpg://${APP_DB_USER:-tian_app}:${APP_DB_PASSWORD:?APP_DB_PASSWORD_required_see_env_example}@postgres:5432/tian_workflow_db
       AUTO_CREATE_SCHEMA: "true"
       NATS_URL: nats://nats:4222
       SERVICE_AUTH_REQUIRED: ${SERVICE_AUTH_REQUIRED:-true}
@@ -209,6 +220,8 @@ services:
     ports:
       - "${WORKFLOW_PORT:-8004}:8004"
     depends_on:
+      db-migrator:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       nats:
@@ -286,7 +299,7 @@ services:
     container_name: ehs-iot-service
     restart: unless-stopped
     environment:
-      IOT_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD_required_see_env_example}@pgbouncer:5432/tian_iot_db
+      IOT_DATABASE_URL: postgresql+asyncpg://${APP_DB_USER:-tian_app}:${APP_DB_PASSWORD:?APP_DB_PASSWORD_required_see_env_example}@pgbouncer:5432/tian_iot_db
       IOT_PORT: "8002"
       IOT_PLUGIN_DIR: /app/data/iot-plugins
       VALKEY_URL: redis://valkey:6379/0
@@ -306,6 +319,8 @@ services:
     volumes:
       - iot_plugins:/app/data/iot-plugins
     depends_on:
+      db-migrator:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       pgbouncer:
@@ -338,7 +353,7 @@ services:
     restart: unless-stopped
     command: ["python", "/app/scripts/iot_random_pusher.py"]
     environment:
-      IOT_DATABASE_URL: postgresql://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD_required_see_env_example}@postgres:5432/tian_iot_db
+      IOT_DATABASE_URL: postgresql://${APP_DB_USER:-tian_app}:${APP_DB_PASSWORD:?APP_DB_PASSWORD_required_see_env_example}@postgres:5432/tian_iot_db
       MQTT_HOST: mosquitto
       MQTT_PORT: "1883"
       MQTT_USERNAME: ${MQTT_USERNAME:-tian_iot}
