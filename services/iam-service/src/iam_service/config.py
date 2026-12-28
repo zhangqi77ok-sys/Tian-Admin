@@ -1,4 +1,10 @@
-"""Configuration for IAM microservice."""
+"""IAM 微服务配置。
+
+jwt_secret / internal_context_secret / blind_index_secret 的默认值是
+仓库公开的开发密钥，仅供显式设置 TIAN_ALLOW_DEV_SECRETS=true 的
+本机开发使用；真实部署必须通过环境变量注入强随机密钥，
+create_app 会在启动期拒绝弱密钥。
+"""
 
 from __future__ import annotations
 
@@ -9,7 +15,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class IAMSettings(BaseSettings):
-    """Runtime settings for iam-service."""
+    """IAM 服务运行时配置（环境变量前缀 IAM_）。"""
 
     model_config = SettingsConfigDict(env_prefix="IAM_", extra="ignore")
 

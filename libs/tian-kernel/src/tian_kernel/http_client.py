@@ -35,7 +35,7 @@ class BaseServiceClient:
         service_name: str,
         base_url: str,
         *,
-        internal_auth_secret: str = "dev-internal-context-hmac-secret-32bytes",
+        internal_auth_secret: str = "",  # 无默认密钥：未注入则不签名/验签必然失败
         timeout_seconds: float = 5.0,
         max_retries: int = 3,
         transport: httpx.AsyncBaseTransport | None = None,
@@ -149,7 +149,7 @@ class IamInternalClient(BaseServiceClient):
         self,
         base_url: str = "http://iam-service:8001",
         *,
-        internal_auth_secret: str = "dev-internal-context-hmac-secret-32bytes",
+        internal_auth_secret: str = "",  # 无默认密钥：未注入则不签名/验签必然失败
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         super().__init__(

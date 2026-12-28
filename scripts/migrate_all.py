@@ -12,7 +12,9 @@ Environment Variables:
   - HAZARD_SHARD_URL_TEMPLATE: Optional URL template (e.g.
     `postgresql+asyncpg://ehs:pass@postgres:5432/ehs_{shard_key}`) used to resolve
     additional `db_shard_key` entries discovered dynamically from `iam_tenants`.
-  - AUTO_SEED_DEMO: Set to `true`/`1` to run idempotent demo data seeders after upgrade.
+  - AUTO_SEED_DEMO: 设为 `true`/`1` 才在迁移后运行演示种子（默认关闭，仅限本地开发）。
+  - IAM_BOOTSTRAP_ADMIN_USERNAME / IAM_BOOTSTRAP_ADMIN_PASSWORD: 设置口令后
+    创建首个平台管理员（幂等，已有超级管理员不重置）。
   - INTERNAL_AUTH_SECRET / JWT_SECRET: Passed through to IAMSettings during seeding.
 """
 
@@ -43,10 +45,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 IAM_SERVICE_DIR = REPO_ROOT / "services" / "iam-service"
 HAZARD_SERVICE_DIR = REPO_ROOT / "services" / "hazard-service"
 
-DEFAULT_IAM_URL = "postgresql+asyncpg://ehs:ehs_dev_password@localhost:5432/ehs_iam_catalog_db"
+DEFAULT_IAM_URL = "postgresql+asyncpg://ehs@localhost:5432/ehs_iam_catalog_db"
 DEFAULT_SHARD_URLS = {
-    "shard_01": "postgresql+asyncpg://ehs:ehs_dev_password@localhost:5432/ehs_shard_01",
-    "shard_02": "postgresql+asyncpg://ehs:ehs_dev_password@localhost:5432/ehs_shard_02",
+    "shard_01": "postgresql+asyncpg://ehs@localhost:5432/ehs_shard_01",
+    "shard_02": "postgresql+asyncpg://ehs@localhost:5432/ehs_shard_02",
 }
 
 logger = logging.getLogger("tian.migrate_all")
@@ -348,8 +350,12 @@ async def _maybe_await(value: Any) -> Any:
     return value
 
 
-async def run_demo_seed(iam_url: str, shard_urls: dict[str, str]) -> dict[str, Any]:
-    """Run idempotent demo seeders for iam-service and hazard-service against migrated DBs."""
+def _build_iam_app(iam_url: str) -> Any:
+    """按环境变量密钥构建 IAM 应用（bootstrap 与演示种子共用）。
+
+    密钥漏配或为已知开发默认值时 create_app 会拒绝启动，
+    迁移器随之失败，不会带着弱密钥写库。
+    """
     from iam_service.config import IAMSettings
     from iam_service.main import create_app as create_iam_app
 
@@ -362,13 +368,42 @@ async def run_demo_seed(iam_url: str, shard_urls: dict[str, str]) -> dict[str, A
     if jwt_secret:
         settings_kwargs["jwt_secret"] = jwt_secret
 
-    settings = IAMSettings(**settings_kwargs)
-    iam_app = create_iam_app(
+    return create_iam_app(
         database_url=iam_url,
         event_bus=InMemoryEventBus(),
-        settings=settings,
+        settings=IAMSettings(**settings_kwargs),
         auto_create_schema=False,
     )
+
+
+async def run_bootstrap_admin(iam_url: str) -> dict[str, Any] | None:
+    """设置了 IAM_BOOTSTRAP_ADMIN_PASSWORD 时创建首个平台管理员。
+
+    与演示种子相互独立：真实部署只走 bootstrap（运营者强口令），
+    已有超级管理员时幂等跳过、不重置口令。未设置口令则不做任何事。
+    """
+    password = os.getenv("IAM_BOOTSTRAP_ADMIN_PASSWORD", "")
+    if not password:
+        return None
+    username = os.getenv("IAM_BOOTSTRAP_ADMIN_USERNAME", "admin").strip() or "admin"
+    iam_app = _build_iam_app(iam_url)
+    try:
+        from iam_service.seed import bootstrap_platform_admin
+
+        result = await bootstrap_platform_admin(iam_app, username=username, password=password)
+        logger.info(
+            "平台管理员 bootstrap 完成：created=%s username=%s",
+            result["created"],
+            result["username"],
+        )
+        return result
+    finally:
+        await iam_app.state.db.dispose()
+
+
+async def run_demo_seed(iam_url: str, shard_urls: dict[str, str]) -> dict[str, Any]:
+    """运行幂等演示种子（仅显式 AUTO_SEED_DEMO/--seed 时调用）。"""
+    iam_app = _build_iam_app(iam_url)
     shard_router = AsyncShardRouter()
     for shard_key, shard_url in shard_urls.items():
         shard_router.register_shard(shard_key, shard_url)
@@ -438,7 +473,12 @@ async def run_migrations(
     )
     summary.migrated_targets.append("iam-service")
 
-    # Step 2: Optional idempotent demo seeding (strictly gated by flag/env)
+    # 步骤 2：首个平台管理员 bootstrap（设置了口令环境变量才执行，
+    # 与演示种子独立；已有超级管理员时幂等跳过）
+    if not check_only:
+        await run_bootstrap_admin(resolved_iam_url)
+
+    # 步骤 3：可选演示种子（严格由 flag/env 门禁，默认关闭）
     if seed_demo and not check_only:
         await run_demo_seed(resolved_iam_url, {})
         summary.seeded = True

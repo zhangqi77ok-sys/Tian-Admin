@@ -58,15 +58,20 @@ def compute_openapi_signature(
 
 
 class OpenAppRegistry:
-    """Manages OpenApps, HMAC-SHA256 anti-replay verification, and OAuth2 client_credentials."""
+    """开放应用注册表：AK/SK HMAC 防重放与 OAuth2 client_credentials。
+
+    oauth_jwt_secret 无公开默认值：未注入时生成进程内随机密钥
+    （令牌重启即失效、多实例不互认），真实部署应由调用方注入
+    强随机密钥。绝不能回退到仓库公开的开发密钥。
+    """
 
     def __init__(
         self,
         *,
-        oauth_jwt_secret: str = "dev-openapi-oauth-jwt-secret-32bytes!",
+        oauth_jwt_secret: str = "",
         replay_window_seconds: int = 300,
     ) -> None:
-        self._oauth_jwt_secret = oauth_jwt_secret
+        self._oauth_jwt_secret = oauth_jwt_secret or secrets.token_urlsafe(32)
         self._replay_window = replay_window_seconds
         self._apps: dict[str, OpenAppRecord] = {}
         self._secrets: dict[str, str] = {}

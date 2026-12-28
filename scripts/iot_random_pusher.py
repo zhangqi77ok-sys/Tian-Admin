@@ -95,12 +95,12 @@ def _random_telemetry() -> dict[str, float]:
 
 
 def main() -> None:
-    raw_dsn = os.getenv("IOT_DATABASE_URL", "postgresql://ehs:ehs_dev_password@postgres:5432/tian_iot_db")
+    raw_dsn = os.getenv("IOT_DATABASE_URL", "postgresql://ehs@postgres:5432/tian_iot_db")
     dsn = raw_dsn.replace("postgresql+asyncpg://", "postgresql://")
     mqtt_host = os.getenv("MQTT_HOST", "mosquitto")
     mqtt_port = int(os.getenv("MQTT_PORT", "1883"))
     mqtt_user = os.getenv("MQTT_USERNAME", "tian_iot")
-    mqtt_pass = os.getenv("MQTT_PASSWORD", "tian_iot_mqtt_pass")
+    mqtt_pass = os.getenv("MQTT_PASSWORD", "")
     batch_size = max(1, int(os.getenv("SIM_BATCH_SIZE", "10")))
     interval_sec = max(10, int(os.getenv("SIM_INTERVAL_SECONDS", "300")))
 

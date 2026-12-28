@@ -61,7 +61,13 @@ async def _maybe_await(result: Any) -> Any:
 
 
 async def build_dev_runtime(*, in_memory: bool = False) -> DevRuntime:
-    """Create, initialize schemas, and seed demo data for the full v2 backend."""
+    """构建本地开发运行时：建表并写入演示种子（仅限本机开发）。
+
+    本启动器本身就是显式的本地开发入口，故默认声明开发密钥
+    opt-in；已通过环境变量注入真实密钥时不受影响。绝不能把
+    本启动器或该开关用于共享/生产环境。
+    """
+    os.environ.setdefault("TIAN_ALLOW_DEV_SECRETS", "true")
     from iam_service.config import IAMSettings
     from iam_service.main import create_app as create_iam_app
 

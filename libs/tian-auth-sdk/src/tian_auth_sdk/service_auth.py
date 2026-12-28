@@ -3,6 +3,11 @@
 鉴权开关默认 fail-closed：SERVICE_AUTH_REQUIRED 未设置时视为开启，
 只有显式设为 false/0/no/off 才关闭（本地开发与存量测试的 opt-out）。
 漏配环境变量绝不能让全部端点匿名放行。
+
+密钥同样 fail-closed：仓库公开的开发默认密钥只允许在显式设置
+TIAN_ALLOW_DEV_SECRETS=true 的本地开发环境使用；漏配、占位符或
+已知开发密钥在真实部署中一律在启动期拒绝，避免攻击者用公开
+密钥伪造 JWT 或内部上下文。
 """
 
 from __future__ import annotations
@@ -28,6 +33,81 @@ from tian_auth_sdk.token import (
 DEFAULT_EXEMPT_PATHS = frozenset({"/healthz", "/readyz", "/metrics", "/openapi.json", "/docs", "/redoc"})
 
 _AUTH_DISABLED_VALUES = frozenset({"0", "false", "no", "off"})
+_DEV_SECRETS_ALLOWED_VALUES = frozenset({"1", "true", "yes", "on"})
+
+# 仓库历史上公开过的开发默认密钥：任何人都能从源码读到，绝不能
+# 在共享/生产环境作为真实密钥使用。保留清单是为了在启动期识别
+# 并拒绝，而不是继续把它们当作回退默认值。
+KNOWN_DEV_SECRETS = frozenset(
+    {
+        "dev-iam-jwt-secret-change-in-production-32bytes",
+        "dev-internal-context-hmac-secret-32bytes",
+        "dev-blind-index-hmac-secret-32bytes",
+        "dev-openapi-oauth-jwt-secret-32bytes!",
+        "tian-iot-ingest-dev-key",
+    }
+)
+# 仅本地开发 opt-in 时使用的回退值，与 IAMSettings 的默认值保持一致，
+# 保证 dev_server 等本地启动方式在显式声明后仍可直接跑通。
+DEV_JWT_SECRET = "dev-iam-jwt-secret-change-in-production-32bytes"
+DEV_INTERNAL_SECRET = "dev-internal-context-hmac-secret-32bytes"
+_PLACEHOLDER_PREFIXES = ("change_me", "change-me", "replace_with", "replace-with", "placeholder")
+
+
+def dev_secrets_allowed() -> bool:
+    """是否显式声明了本地开发环境、允许使用公开开发默认密钥。
+
+    默认不允许；只有 TIAN_ALLOW_DEV_SECRETS 显式设为 true/1/yes/on
+    才放行。该开关只能用于本机开发，共享/生产环境绝不能设置。
+    """
+    return os.getenv("TIAN_ALLOW_DEV_SECRETS", "").strip().lower() in _DEV_SECRETS_ALLOWED_VALUES
+
+
+def is_weak_secret(value: str | None) -> bool:
+    """判断密钥是否为空、已知开发默认值或未替换的占位符。"""
+    candidate = (value or "").strip()
+    if not candidate or candidate in KNOWN_DEV_SECRETS:
+        return True
+    return candidate.lower().startswith(_PLACEHOLDER_PREFIXES)
+
+
+def assert_strong_secret(name: str, value: str | None) -> str:
+    """校验单个密钥：弱密钥且未声明本地开发时在启动期直接拒绝。
+
+    返回原值便于链式赋值；本地开发 opt-in 时原样放行（包括空值
+    回退场景由调用方处理）。
+    """
+    if is_weak_secret(value) and not dev_secrets_allowed():
+        raise RuntimeError(
+            f"密钥 {name} 未配置或仍是公开的开发默认值/占位符，拒绝启动："
+            "请通过环境变量注入强随机密钥；仅本机开发可显式设置 "
+            "TIAN_ALLOW_DEV_SECRETS=true。"
+        )
+    return value or ""
+
+
+def resolve_jwt_secret() -> str:
+    """解析 JWT 密钥：环境变量优先，本地开发 opt-in 时才回退开发值。"""
+    raw = os.getenv("JWT_SECRET", "").strip() or os.getenv("IAM_JWT_SECRET", "").strip()
+    if raw:
+        return assert_strong_secret("JWT_SECRET", raw)
+    if dev_secrets_allowed():
+        return DEV_JWT_SECRET
+    return assert_strong_secret("JWT_SECRET", raw)
+
+
+def resolve_internal_secret() -> str:
+    """解析内部上下文 HMAC 密钥，口径与 resolve_jwt_secret 一致。"""
+    raw = (
+        os.getenv("INTERNAL_AUTH_SECRET", "").strip()
+        or os.getenv("TIAN_INTERNAL_SECRET", "").strip()
+        or os.getenv("IAM_INTERNAL_CONTEXT_SECRET", "").strip()
+    )
+    if raw:
+        return assert_strong_secret("INTERNAL_AUTH_SECRET", raw)
+    if dev_secrets_allowed():
+        return DEV_INTERNAL_SECRET
+    return assert_strong_secret("INTERNAL_AUTH_SECRET", raw)
 
 
 def service_auth_required() -> bool:
@@ -68,7 +148,23 @@ def install_service_auth(
     enforce: bool | None = None,
     revocation_store: RevocationStore | None = None,
 ) -> None:
-    """给 FastAPI 微服务挂载零信任鉴权与实时吊销中间件。"""
+    """给 FastAPI 微服务挂载零信任鉴权与实时吊销中间件。
+
+    鉴权开启时在安装期（即服务启动期）校验 JWT 与内部上下文密钥：
+    漏配、占位符或已知开发密钥直接拒绝启动，而不是带着可伪造的
+    密钥对外提供服务。显式 enforce=False 的本地调试不校验。
+    """
+    if enforce is None:
+        must_enforce_at_install = service_auth_required()
+    else:
+        must_enforce_at_install = enforce
+    if must_enforce_at_install:
+        resolve_jwt_secret()
+        resolve_internal_secret()
+        if ingest_key_prefixes:
+            # IoT 接入密钥同理：配置了接入端点就必须有真实密钥，
+            # 已知开发值等于把接入端点公开给任何人。
+            assert_strong_secret("IOT_INGEST_API_KEY", os.getenv("IOT_INGEST_API_KEY", ""))
     all_exempt_paths = DEFAULT_EXEMPT_PATHS | set(exempt_paths)
     prefix_tuple = tuple(exempt_prefixes)
     compiled_regexes = tuple(re.compile(p) for p in exempt_regexes)
@@ -97,11 +193,19 @@ def install_service_auth(
             if expected_key and provided_key and provided_key == expected_key:
                 return await call_next(request)
 
-        internal_secret = os.getenv(
-            "INTERNAL_AUTH_SECRET",
-            os.getenv("IAM_INTERNAL_CONTEXT_SECRET", "dev-internal-context-hmac-secret-32bytes"),
+        # 不再回退到公开开发密钥：未配置时为空串，伪造令牌必然验签失败；
+        # 只有显式本地开发 opt-in 才使用开发默认值。
+        internal_secret = (
+            os.getenv("INTERNAL_AUTH_SECRET", "").strip()
+            or os.getenv("TIAN_INTERNAL_SECRET", "").strip()
+            or os.getenv("IAM_INTERNAL_CONTEXT_SECRET", "").strip()
+            or (DEV_INTERNAL_SECRET if dev_secrets_allowed() else "")
         )
-        jwt_secret = os.getenv("JWT_SECRET", "dev-iam-jwt-secret-change-in-production-32bytes")
+        jwt_secret = (
+            os.getenv("JWT_SECRET", "").strip()
+            or os.getenv("IAM_JWT_SECRET", "").strip()
+            or (DEV_JWT_SECRET if dev_secrets_allowed() else "")
+        )
         jwt_issuer = os.getenv("JWT_ISSUER", "ehs-iam-service")
 
         ctx: TenantContext | None = None

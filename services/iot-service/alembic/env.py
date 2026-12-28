@@ -20,7 +20,7 @@ target_metadata = IoTBase.metadata
 def _get_url() -> str:
     return os.getenv(
         "IOT_DATABASE_URL",
-        "postgresql+asyncpg://ehs:ehs_dev_password@localhost:5432/tian_iot_db",
+        "postgresql+asyncpg://ehs@localhost:5432/tian_iot_db",
     )
 
 

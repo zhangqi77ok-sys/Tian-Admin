@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from tian_auth_sdk.events import EventBus, InMemoryEventBus
 from tian_auth_sdk.governance import install_service_governance
 from tian_auth_sdk.plugin_kit import BackendPlugin, BackendPluginRegistry
-from tian_auth_sdk.service_auth import install_service_auth
+from tian_auth_sdk.service_auth import assert_strong_secret, install_service_auth
 from tian_auth_sdk.telemetry import (
     SPAN_ID_HEADER,
     TRACE_ID_HEADER,
@@ -63,8 +63,16 @@ def create_app(
     auto_create_schema: bool = False,
     cors_origins: list[str] | None = None,
 ) -> FastAPI:
-    """Create a configured iam-service FastAPI application with tracing, CORS, DB, & EventBus."""
+    """创建 IAM 应用；启动期先校验密钥，公开开发默认值一律拒绝。
+
+    JWT、内部上下文与盲索引三把密钥任一为空、占位符或已知开发
+    默认值，且未显式声明本地开发（TIAN_ALLOW_DEV_SECRETS=true），
+    直接拒绝启动，避免签发任何人都能伪造的令牌与内部上下文。
+    """
     cfg = settings or IAMSettings()
+    assert_strong_secret("JWT_SECRET/IAM_JWT_SECRET", cfg.jwt_secret)
+    assert_strong_secret("INTERNAL_AUTH_SECRET", cfg.internal_context_secret)
+    assert_strong_secret("IAM_BLIND_INDEX_SECRET", cfg.blind_index_secret)
     owns_engine = engine is None
     if engine is not None:
         db = IAMDatabase(engine)
@@ -141,7 +149,13 @@ def create_app(
     app.state.plugin_registry = ModulePluginRegistry(broker=kernel_broker)
     app.state.allowlist = RouteAllowlist()
     app.state.rate_limiter = TenantRateLimiter()
-    app.state.open_app_registry = OpenAppRegistry()
+    # OpenAPI OAuth 令牌密钥：优先专用环境变量，否则复用已校验的 JWT 密钥，
+    # 不使用任何公开开发默认值。
+    import os as _os
+
+    app.state.open_app_registry = OpenAppRegistry(
+        oauth_jwt_secret=_os.getenv("OPENAPI_OAUTH_JWT_SECRET", "").strip() or cfg.jwt_secret
+    )
 
     # TracingMiddleware runs inside CORSMiddleware so CORS headers & exposed trace headers
     # are present on every response (including 4xx/5xx errors and OPTIONS preflights).

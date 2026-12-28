@@ -168,7 +168,7 @@ def install_kernel_interceptors(
     allowlist: RouteAllowlist | None = None,
     rate_limiter: TenantRateLimiter | None = None,
     broker: EventBroker | None = None,
-    internal_auth_secret: str = "dev-internal-context-hmac-secret-32bytes",
+    internal_auth_secret: str = "",  # 无默认密钥：未注入则不签名/验签必然失败
     enforce_tenant_context: bool = False,
     max_body_bytes: int = 2 * 1024 * 1024,
     upload_path_prefixes: tuple[str, ...] = ("/api/v1/iot/plugins/upload", "/api/v1/storage/"),

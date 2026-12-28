@@ -124,7 +124,7 @@ def create_form_app(
     else:
         url = database_url or os.getenv(
             "FORM_DATABASE_URL",
-            "postgresql+asyncpg://ehs:ehs_dev_password@pgbouncer:6432/tian_form_db",
+            "postgresql+asyncpg://ehs@pgbouncer:6432/tian_form_db",
         )
         default_engine = engine or create_async_engine(url, pool_pre_ping=True)
         reg = DynamicEngineRegistry(default_engine=default_engine)

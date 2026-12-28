@@ -74,7 +74,7 @@ def create_workflow_app(
     owns_engine = engine is None
     url = database_url or os.getenv(
         "WORKFLOW_DATABASE_URL",
-        "postgresql+asyncpg://ehs:ehs_dev_password@pgbouncer:6432/tian_workflow_db",
+        "postgresql+asyncpg://ehs@pgbouncer:6432/tian_workflow_db",
     )
     db_engine = engine or create_async_engine(url, pool_pre_ping=True)
     session_factory = async_sessionmaker(db_engine, expire_on_commit=False)

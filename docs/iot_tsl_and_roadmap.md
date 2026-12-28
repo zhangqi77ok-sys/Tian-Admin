@@ -15,10 +15,10 @@
 | 注册/配置中心 (Nacos 2.4.3) | `ehs-nacos` | `8848` / `9848` | 本地免登录 | 默认配置：`platform-common.yaml`、`iam-service.yaml`、`apisix-routes.yaml`、`iot-service.yaml` |
 | 核心控制面 (iam-service) | `ehs-iam-service` | `8001` | 库 `ehs_iam_catalog_db` | 租户/RBAC/表单/流程/字典/上传配置 |
 | 物联网微服务 (iot-service) | `ehs-iot-service` | `8002` | **独立库 `tian_iot_db`** | 插件/产品/TSL/设备/影子/遥测/MQTT 消费 |
-| PostgreSQL 16 | `ehs-postgres` | `5432` | `ehs` / `ehs_dev_password` | 含 `ehs_iam_catalog_db`、`tian_iot_db` |
+| PostgreSQL 16 | `ehs-postgres` | `5432` | `ehs` / 见 `.env` 的 `POSTGRES_PASSWORD`（无默认值） | 含 `ehs_iam_catalog_db`、`tian_iot_db` |
 | Valkey 8 (Redis 兼容) | `ehs-valkey` | `6379` | 无密码 / DB `0` | 权限缓存与后续 Celery Broker |
 | NATS JetStream | `ehs-nats` | `4222` / `8222` | 无密码 | 异步事件总线 |
-| RustFS 对象存储 (Apache 2.0) | `ehs-rustfs` | `9000` / `9001` | `rustfsadmin` / `rustfsadmin123` | 默认存储渠道 `rustfs-default`（兼容 MinIO/S3/OSS/COS） |
+| RustFS 对象存储 (Apache 2.0) | `ehs-rustfs` | `9000` / `9001` | 见 `.env` 的 `RUSTFS_ACCESS_KEY` / `RUSTFS_SECRET_KEY`（无默认密钥） | 默认存储渠道 `rustfs-default`（兼容 MinIO/S3/OSS/COS） |
 | MQTT Broker (Mosquitto 2) | `ehs-mosquitto` | `1883` | 本地匿名 | 订阅主题：`tian/+/telemetry` |
 
 ---

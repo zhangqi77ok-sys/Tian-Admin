@@ -1,4 +1,10 @@
-"""Idempotent enterprise EHS demo seed data for local dev, Admin Console, and E2E tests."""
+"""演示种子与平台管理员 bootstrap。
+
+演示种子（含已知口令的演示账号）仅限本地开发与 E2E 测试，
+Compose 中默认关闭、须显式 AUTO_SEED_DEMO=true 才运行。
+真实部署的首个平台管理员由 bootstrap_platform_admin 用运营者
+注入的强口令创建，不依赖演示种子，也不会被后续运行重置。
+"""
 
 from __future__ import annotations
 
@@ -85,8 +91,16 @@ async def _ensure_schema_exists(container: IAMContainer) -> None:
 async def _ensure_platform_super_admin(
     session: AsyncSession,
     container: IAMContainer,
+    *,
+    username: str = SUPER_ADMIN_USERNAME,
+    password: str = SUPER_ADMIN_PASSWORD,
 ) -> tuple[Tenant, User]:
-    """Ensure Platform Tenant #1 (code='platform') and Super Admin (admin/Admin@123456) exist."""
+    """确保平台租户与超级管理员存在；已有任一超级管理员时原样返回。
+
+    按「是否存在超级管理员」判断而非固定用户名：bootstrap 已用
+    运营者口令建好管理员后，演示种子不得再造一个已知口令的
+    超级管理员账号。
+    """
     platform = (
         await session.execute(select(Tenant).where(Tenant.code == "platform"))
     ).scalar_one_or_none()
@@ -107,17 +121,19 @@ async def _ensure_platform_super_admin(
         )
 
     admin_user = (
-        await session.execute(select(User).where(User.username == SUPER_ADMIN_USERNAME))
-    ).scalar_one_or_none()
+        await session.execute(
+            select(User).where(User.is_super_admin.is_(True)).order_by(User.created_at)
+        )
+    ).scalars().first()
     if admin_user is None:
         future_iso = (datetime.now(UTC) + timedelta(days=3650)).isoformat()
         admin_user = await container.org_service.create_user(
             session,
             UserCreate(
                 tenant_id=platform.id,
-                username=SUPER_ADMIN_USERNAME,
+                username=username,
                 display_name="平台超级管理员",
-                password=SUPER_ADMIN_PASSWORD,
+                password=password,
                 email="admin@tian-admin.example",
                 is_super_admin=True,
                 abac_certs={
@@ -130,6 +146,50 @@ async def _ensure_platform_super_admin(
             ),
         )
     return platform, admin_user
+
+
+async def bootstrap_platform_admin(
+    app: FastAPI,
+    *,
+    username: str,
+    password: str,
+) -> dict[str, Any]:
+    """用运营者注入的强口令创建首个平台管理员（真实部署入口）。
+
+    幂等：已存在任一超级管理员时不创建、不重置口令，原样返回
+    现有账号。口令至少 12 位且不得是演示口令或未替换的占位符。
+    同时补齐控制台必需的字典与菜单（系统数据，非演示数据）。
+    """
+    candidate = (password or "").strip()
+    if (
+        len(candidate) < 12
+        or candidate in {DEMO_PASSWORD, SUPER_ADMIN_PASSWORD}
+        or candidate.lower().startswith(("change_me", "change-me", "replace_with", "replace-with"))
+    ):
+        raise ValueError(
+            "bootstrap 管理员口令过弱：至少 12 位，且不能使用演示口令或占位符，"
+            "请通过 IAM_BOOTSTRAP_ADMIN_PASSWORD 注入强口令。"
+        )
+    container: IAMContainer = app.state.container
+    await _ensure_schema_exists(container)
+    async with container.db.session_factory() as session:
+        existing = (
+            await session.execute(
+                select(User).where(User.is_super_admin.is_(True)).order_by(User.created_at)
+            )
+        ).scalars().first()
+        platform, admin_user = await _ensure_platform_super_admin(
+            session, container, username=username.strip() or SUPER_ADMIN_USERNAME, password=candidate
+        )
+        await _seed_dictionaries(session, container)
+        await _seed_menus(session, container)
+        await session.commit()
+        return {
+            "created": existing is None,
+            "username": admin_user.username,
+            "user_id": admin_user.id,
+            "platform_tenant_id": platform.id,
+        }
 
 
 async def _seed_dictionaries(session: AsyncSession, container: IAMContainer) -> None:
@@ -1171,8 +1231,10 @@ async def _seed_lowcode_menus_and_templates(
     if rustfs_sc is None:
         if existing_sc.is_default:
             existing_sc.is_default = False
-        rustfs_ak = os.getenv("RUSTFS_ACCESS_KEY", "rustfsadmin")
-        rustfs_sk = os.getenv("RUSTFS_SECRET_KEY", "rustfsadmin123")
+        # 对象存储凭据只认环境变量，不回退到公开默认凭据；
+        # 未配置时渠道建好但凭据为空，需在控制台补齐后启用。
+        rustfs_ak = os.getenv("RUSTFS_ACCESS_KEY", "")
+        rustfs_sk = os.getenv("RUSTFS_SECRET_KEY", "")
         rustfs_ep = os.getenv("RUSTFS_ENDPOINT", "http://rustfs:9000")
         rustfs_bucket = os.getenv("RUSTFS_BUCKET", "admin-files")
         session.add(

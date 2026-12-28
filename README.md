@@ -63,15 +63,19 @@ flowchart TB
 
 ### 方式一：Docker Compose（完整栈）
 
-需要 Docker 与 Docker Compose。默认启动 PostgreSQL、PgBouncer、Valkey、NATS、RustFS、Mosquitto、APISIX、db-migrator（Alembic 迁移 + 演示种子）、iam / iot / scheduler / ai 服务、IoT 模拟器和 web 控制台：
+需要 Docker 与 Docker Compose。默认启动 PostgreSQL、PgBouncer、Valkey、NATS、RustFS、Mosquitto、APISIX、db-migrator（Alembic 迁移 + 首个平台管理员 bootstrap）、iam / iot / scheduler / ai 服务、IoT 模拟器和 web 控制台。仓库不带任何可用的默认密钥，启动前必须先准备 `.env`：
 
 ```bash
+# 1. 复制模板，并把每个 CHANGE_ME 替换为强随机值（密钥可用 openssl rand -hex 32 生成）
+cp .env.example .env
+
+# 2. 启动完整栈
 docker compose up --build
 ```
 
-打开管理控制台：<http://localhost:5173>（演示账号见 `services/iam-service/src/iam_service/seed.py`，仅限本地开发，见下方安全说明）。
+打开管理控制台：<http://localhost:5173>，用 `.env` 中 `IAM_BOOTSTRAP_ADMIN_USERNAME` / `IAM_BOOTSTRAP_ADMIN_PASSWORD` 设置的管理员账号登录（首次启动时创建，已有超级管理员时不会重置口令）。必填变量缺失或仍是占位符时 Compose / 服务会直接拒绝启动，不会回退到公开的开发密钥。
 
-可选 profile：
+可选 profile 与演示数据：
 
 ```bash
 # 独立部署的表单 / 工作流服务（:8003 / :8004）
@@ -80,8 +84,9 @@ docker compose --profile v2-split up --build
 # Jaeger 可观测性 UI（http://localhost:16686）
 docker compose --profile observability up --build
 
-# 关闭演示数据种子
-AUTO_SEED_DEMO=false docker compose up --build
+# 演示种子默认关闭；仅本机体验演示数据时显式开启
+#（会创建已知口令的演示账号，见 services/iam-service/src/iam_service/seed.py）
+AUTO_SEED_DEMO=true docker compose up --build
 ```
 
 ### 方式二：本地开发（零 Docker）
@@ -101,7 +106,7 @@ npm install
 npm run dev
 ```
 
-本地开发模式下数据落在 `.dev_data/` 的 SQLite 文件中；IoT 服务不在 `dev_server.py` 内，需用 Compose 或单独启动。服务鉴权默认开启（fail-closed），用演示账号登录后正常使用；确需免登录调试时显式设置 `SERVICE_AUTH_REQUIRED=false`（仅限本机）。
+本地开发模式下数据落在 `.dev_data/` 的 SQLite 文件中；IoT 服务不在 `dev_server.py` 内，需用 Compose 或单独启动。服务鉴权默认开启（fail-closed），用演示账号登录后正常使用；确需免登录调试时显式设置 `SERVICE_AUTH_REQUIRED=false`（仅限本机）。`dev_server.py` 是显式的本地开发入口，会自动声明 `TIAN_ALLOW_DEV_SECRETS=true` 以使用开发默认密钥；该开关绝不能用于共享/生产环境。
 
 ## 服务与端口
 
@@ -167,11 +172,11 @@ uv run python scripts/migrate_all.py --check
 
 ## 安全说明
 
-> ⚠️ 仓库内的演示账号、演示种子（`AUTO_SEED_DEMO` 默认开启）和 `docker-compose.yml` 中的默认密钥**仅限本地开发**。任何共享或生产环境部署前，必须：
+> ⚠️ 默认密钥与演示种子已改为 fail-closed：Compose 必填变量（见 `.env.example`）缺失即拒绝启动，服务在启动期拒绝空密钥、占位符与仓库公开的开发默认密钥，演示种子（`AUTO_SEED_DEMO`）默认关闭、IoT 演示设备同样默认不种，数据库/缓存/队列/对象存储/MQTT 端口只绑定 `127.0.0.1`。共享或生产环境仍必须注意：
 >
-> - 设置 `AUTO_SEED_DEMO=false` 并删除/改密演示账号；
-> - 通过环境变量注入强随机 `JWT_SECRET`、`INTERNAL_AUTH_SECRET`、数据库与对象存储凭据，不要使用默认值；
-> - 服务鉴权默认开启（fail-closed，未设置 `SERVICE_AUTH_REQUIRED` 即要求登录），不要在共享/生产环境设为 `false`；也不要把数据库、缓存、消息队列端口直接暴露到公网。
+> - `.env` 中的每个密钥都要换成互不相同的强随机值并妥善保管，不要提交进仓库；从旧版本升级时先按 `.env.example` 补齐必填变量（已有超级管理员不会被 bootstrap 重置口令）；
+> - 不要开启 `AUTO_SEED_DEMO`，不要设置 `TIAN_ALLOW_DEV_SECRETS=true`（仅本机开发）；历史环境若种过演示账号，须删除/改密；
+> - 服务鉴权默认开启（fail-closed，未设置 `SERVICE_AUTH_REQUIRED` 即要求登录），不要在共享/生产环境设为 `false`。
 
 ## 文档
 

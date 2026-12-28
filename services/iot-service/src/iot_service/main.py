@@ -367,7 +367,7 @@ async def _handle_mqtt_message(topic: str, payload: dict[str, Any]) -> None:
 
 DATABASE_URL = os.getenv(
     "IOT_DATABASE_URL",
-    "postgresql+asyncpg://ehs:ehs_dev_password@postgres:5432/tian_iot_db",
+    "postgresql+asyncpg://ehs@postgres:5432/tian_iot_db",
 )
 
 engine = create_async_engine(
@@ -861,6 +861,11 @@ def _service_call_out(row: IoTServiceCall) -> ServiceCallOut:
     )
 
 
+def _demo_seed_enabled() -> bool:
+    """演示设备种子默认关闭，仅显式 AUTO_SEED_DEMO=true 时开启。"""
+    return os.getenv("AUTO_SEED_DEMO", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 async def _seed_demo_data() -> None:
     async with SessionLocal() as session:
         p_cnt = int((await session.execute(select(func.count(IoTPlugin.id)))).scalar_one())
@@ -1199,7 +1204,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     async with engine.begin() as conn:
         await conn.run_sync(IoTBase.metadata.create_all)
     await _ensure_presence_schema()
-    await _seed_demo_data()
+    if _demo_seed_enabled():
+        await _seed_demo_data()
     await _ensure_operable_product_tsl()
     async with SessionLocal() as session:
         await sweep_device_presence(session)

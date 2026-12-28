@@ -45,9 +45,16 @@ from ai_service.plugins.tools_iot import IotListAlarmsTool, IotListDevicesTool, 
 
 
 def _enc_key() -> bytes:
+    """模型渠道 API Key 的字段加密密钥，源自内部上下文密钥。
+
+    不回退到公开开发密钥：未配置或弱密钥且未声明本地开发时
+    直接报错，避免渠道密钥被任何人用公开密钥解密。
+    """
     import hashlib
 
-    raw = os.getenv("INTERNAL_AUTH_SECRET", "dev-internal-context-hmac-secret-32bytes")
+    from tian_auth_sdk.service_auth import resolve_internal_secret
+
+    raw = resolve_internal_secret()
     return hashlib.sha256(raw.encode("utf-8")).digest()
 
 

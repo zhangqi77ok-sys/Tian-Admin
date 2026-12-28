@@ -9,7 +9,7 @@ from form_service.main import create_form_app
 app = create_form_app(
     database_url=os.getenv(
         "FORM_DATABASE_URL",
-        "postgresql+asyncpg://ehs:ehs_dev_password@postgres:5432/tian_form_db",
+        "postgresql+asyncpg://ehs@postgres:5432/tian_form_db",
     ),
     auto_create_schema=os.getenv("AUTO_CREATE_SCHEMA", "true").lower() == "true",
 )

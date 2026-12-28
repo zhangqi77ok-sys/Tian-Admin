@@ -5,10 +5,10 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-ehs}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ehs_dev_password}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD_required_see_env_example}
       POSTGRES_DB: postgres
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - pg_data:/var/lib/postgresql/data
       - ./infra/postgres/init-dbs.sql:/docker-entrypoint-initdb.d/01-init-dbs.sql:ro
@@ -26,7 +26,7 @@ services:
       DB_HOST: postgres
       DB_PORT: "5432"
       DB_USER: ${POSTGRES_USER:-ehs}
-      DB_PASSWORD: ${POSTGRES_PASSWORD:-ehs_dev_password}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD_required_see_env_example}
       POOL_MODE: transaction
       MAX_CLIENT_CONN: "2000"
       DEFAULT_POOL_SIZE: "40"
@@ -34,7 +34,7 @@ services:
       AUTH_TYPE: scram-sha-256
       IGNORE_STARTUP_PARAMETERS: extra_float_digits
     ports:
-      - "${PGBOUNCER_PORT:-6432}:5432"
+      - "127.0.0.1:${PGBOUNCER_PORT:-6432}:5432"
     depends_on:
       postgres:
         condition: service_healthy
@@ -45,7 +45,7 @@ services:
     restart: unless-stopped
     command: ["valkey-server", "--appendonly", "yes", "--maxmemory-policy", "allkeys-lru"]
     ports:
-      - "${VALKEY_PORT:-6379}:6379"
+      - "127.0.0.1:${VALKEY_PORT:-6379}:6379"
     volumes:
       - valkey_data:/data
     healthcheck:
@@ -60,8 +60,8 @@ services:
     restart: unless-stopped
     command: ["-js", "-sd", "/data", "-m", "8222"]
     ports:
-      - "${NATS_PORT:-4222}:4222"
-      - "${NATS_MONITOR_PORT:-8222}:8222"
+      - "127.0.0.1:${NATS_PORT:-4222}:4222"
+      - "127.0.0.1:${NATS_MONITOR_PORT:-8222}:8222"
     volumes:
       - nats_data:/data
     healthcheck:
@@ -75,11 +75,11 @@ services:
     container_name: ehs-rustfs
     restart: unless-stopped
     ports:
-      - "${RUSTFS_API_PORT:-9000}:9000"
-      - "${RUSTFS_CONSOLE_PORT:-9001}:9001"
+      - "127.0.0.1:${RUSTFS_API_PORT:-9000}:9000"
+      - "127.0.0.1:${RUSTFS_CONSOLE_PORT:-9001}:9001"
     environment:
-      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-rustfsadmin}
-      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-rustfsadmin123}
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-tian-rustfs}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?RUSTFS_SECRET_KEY_required_see_env_example}
       RUSTFS_VOLUMES: /data
       RUSTFS_ADDRESS: "0.0.0.0:9000"
       RUSTFS_CONSOLE_ENABLE: "true"
@@ -110,11 +110,14 @@ services:
     restart: "no"
     command: ["python", "scripts/migrate_all.py"]
     environment:
-      IAM_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:-ehs_dev_password}@pgbouncer:5432/ehs_iam_catalog_db
+      IAM_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD_required_see_env_example}@pgbouncer:5432/ehs_iam_catalog_db
       SERVICE_AUTH_REQUIRED: ${SERVICE_AUTH_REQUIRED:-true}
-      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:-dev-internal-context-hmac-secret-32bytes}
-      JWT_SECRET: ${JWT_SECRET:-dev-iam-jwt-secret-change-in-production-32bytes}
-      AUTO_SEED_DEMO: ${AUTO_SEED_DEMO:-true}
+      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:?INTERNAL_AUTH_SECRET_required_see_env_example}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET_required_see_env_example}
+      AUTO_SEED_DEMO: ${AUTO_SEED_DEMO:-false}
+      IAM_BOOTSTRAP_ADMIN_USERNAME: ${IAM_BOOTSTRAP_ADMIN_USERNAME:-admin}
+      IAM_BOOTSTRAP_ADMIN_PASSWORD: ${IAM_BOOTSTRAP_ADMIN_PASSWORD:?IAM_BOOTSTRAP_ADMIN_PASSWORD_required_see_env_example}
+      IAM_BLIND_INDEX_SECRET: ${IAM_BLIND_INDEX_SECRET:?IAM_BLIND_INDEX_SECRET_required_see_env_example}
     depends_on:
       postgres:
         condition: service_healthy
@@ -127,18 +130,19 @@ services:
     restart: unless-stopped
     command: ["uvicorn", "iam_service.asgi:app", "--host", "0.0.0.0", "--port", "8001"]
     environment:
-      IAM_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:-ehs_dev_password}@pgbouncer:5432/ehs_iam_catalog_db
+      IAM_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD_required_see_env_example}@pgbouncer:5432/ehs_iam_catalog_db
       SERVICE_AUTH_REQUIRED: ${SERVICE_AUTH_REQUIRED:-true}
-      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:-dev-internal-context-hmac-secret-32bytes}
-      IAM_INTERNAL_CONTEXT_SECRET: ${INTERNAL_AUTH_SECRET:-dev-internal-context-hmac-secret-32bytes}
+      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:?INTERNAL_AUTH_SECRET_required_see_env_example}
+      IAM_INTERNAL_CONTEXT_SECRET: ${INTERNAL_AUTH_SECRET:?INTERNAL_AUTH_SECRET_required_see_env_example}
       IAM_ACCESS_TOKEN_TTL_SECONDS: ${IAM_ACCESS_TOKEN_TTL_SECONDS:-86400}
-      JWT_SECRET: ${JWT_SECRET:-dev-iam-jwt-secret-change-in-production-32bytes}
+      IAM_BLIND_INDEX_SECRET: ${IAM_BLIND_INDEX_SECRET:?IAM_BLIND_INDEX_SECRET_required_see_env_example}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET_required_see_env_example}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
       VALKEY_URL: redis://valkey:6379/0
       NATS_URL: nats://nats:4222
       RUSTFS_ENDPOINT: ${RUSTFS_ENDPOINT:-http://rustfs:9000}
-      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-rustfsadmin}
-      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-rustfsadmin123}
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-tian-rustfs}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?RUSTFS_SECRET_KEY_required_see_env_example}
       RUSTFS_BUCKET: ${RUSTFS_BUCKET:-admin-files}
     ports:
       - "${IAM_PORT:-8001}:8001"
@@ -168,12 +172,12 @@ services:
     restart: unless-stopped
     command: ["uvicorn", "form_service.asgi:app", "--host", "0.0.0.0", "--port", "8003"]
     environment:
-      FORM_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:-ehs_dev_password}@postgres:5432/tian_form_db
+      FORM_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD_required_see_env_example}@postgres:5432/tian_form_db
       AUTO_CREATE_SCHEMA: "true"
       NATS_URL: nats://nats:4222
       SERVICE_AUTH_REQUIRED: ${SERVICE_AUTH_REQUIRED:-true}
-      JWT_SECRET: ${JWT_SECRET:-dev-iam-jwt-secret-change-in-production-32bytes}
-      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:-dev-internal-context-hmac-secret-32bytes}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET_required_see_env_example}
+      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:?INTERNAL_AUTH_SECRET_required_see_env_example}
     ports:
       - "${FORM_PORT:-8003}:8003"
     depends_on:
@@ -196,12 +200,12 @@ services:
     restart: unless-stopped
     command: ["uvicorn", "workflow_service.asgi:app", "--host", "0.0.0.0", "--port", "8004"]
     environment:
-      WORKFLOW_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:-ehs_dev_password}@postgres:5432/tian_workflow_db
+      WORKFLOW_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD_required_see_env_example}@postgres:5432/tian_workflow_db
       AUTO_CREATE_SCHEMA: "true"
       NATS_URL: nats://nats:4222
       SERVICE_AUTH_REQUIRED: ${SERVICE_AUTH_REQUIRED:-true}
-      JWT_SECRET: ${JWT_SECRET:-dev-iam-jwt-secret-change-in-production-32bytes}
-      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:-dev-internal-context-hmac-secret-32bytes}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET_required_see_env_example}
+      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:?INTERNAL_AUTH_SECRET_required_see_env_example}
     ports:
       - "${WORKFLOW_PORT:-8004}:8004"
     depends_on:
@@ -226,8 +230,8 @@ services:
       VALKEY_URL: redis://valkey:6379/0
       NATS_URL: nats://nats:4222
       SERVICE_AUTH_REQUIRED: ${SERVICE_AUTH_REQUIRED:-true}
-      JWT_SECRET: ${JWT_SECRET:-dev-iam-jwt-secret-change-in-production-32bytes}
-      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:-dev-internal-context-hmac-secret-32bytes}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET_required_see_env_example}
+      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:?INTERNAL_AUTH_SECRET_required_see_env_example}
     ports:
       - "${SCHEDULER_PORT:-8005}:8005"
     depends_on:
@@ -258,8 +262,8 @@ services:
       HTTPS_PROXY: ${AI_HTTPS_PROXY:-http://host.docker.internal:7897}
       NO_PROXY: ${AI_NO_PROXY:-localhost,127.0.0.1,iam-service,iot-service,valkey,nats,postgres,pgbouncer}
       SERVICE_AUTH_REQUIRED: ${SERVICE_AUTH_REQUIRED:-true}
-      JWT_SECRET: ${JWT_SECRET:-dev-iam-jwt-secret-change-in-production-32bytes}
-      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:-dev-internal-context-hmac-secret-32bytes}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET_required_see_env_example}
+      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:?INTERNAL_AUTH_SECRET_required_see_env_example}
     ports:
       - "${AI_PORT:-8006}:8006"
     volumes:
@@ -282,20 +286,21 @@ services:
     container_name: ehs-iot-service
     restart: unless-stopped
     environment:
-      IOT_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:-ehs_dev_password}@pgbouncer:5432/tian_iot_db
+      IOT_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD_required_see_env_example}@pgbouncer:5432/tian_iot_db
       IOT_PORT: "8002"
       IOT_PLUGIN_DIR: /app/data/iot-plugins
       VALKEY_URL: redis://valkey:6379/0
       SERVICE_AUTH_REQUIRED: ${SERVICE_AUTH_REQUIRED:-true}
-      JWT_SECRET: ${JWT_SECRET:-dev-iam-jwt-secret-change-in-production-32bytes}
-      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:-dev-internal-context-hmac-secret-32bytes}
-      IOT_INGEST_API_KEY: ${IOT_INGEST_API_KEY:-tian-iot-ingest-dev-key}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET_required_see_env_example}
+      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:?INTERNAL_AUTH_SECRET_required_see_env_example}
+      IOT_INGEST_API_KEY: ${IOT_INGEST_API_KEY:?IOT_INGEST_API_KEY_required_see_env_example}
       MQTT_ENABLED: ${MQTT_ENABLED:-true}
       MQTT_HOST: ${MQTT_HOST:-mosquitto}
       MQTT_PORT: ${MQTT_PORT:-1883}
       MQTT_USERNAME: ${MQTT_USERNAME:-tian_iot}
-      MQTT_PASSWORD: ${MQTT_PASSWORD:-tian_iot_mqtt_pass}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:?MQTT_PASSWORD_required_see_env_example}
       MQTT_TOPIC: ${MQTT_TOPIC:-tian/+/telemetry}
+      AUTO_SEED_DEMO: ${AUTO_SEED_DEMO:-false}
     ports:
       - "${IOT_PORT:-8002}:8002"
     volumes:
@@ -316,13 +321,13 @@ services:
     restart: unless-stopped
     environment:
       MQTT_USERNAME: ${MQTT_USERNAME:-tian_iot}
-      MQTT_PASSWORD: ${MQTT_PASSWORD:-tian_iot_mqtt_pass}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:?MQTT_PASSWORD_required_see_env_example}
     entrypoint:
       - /bin/sh
       - -c
       - "rm -f /mosquitto/data/pwfile && mosquitto_passwd -b -c /mosquitto/data/pwfile \"$$MQTT_USERNAME\" \"$$MQTT_PASSWORD\" && chown mosquitto:mosquitto /mosquitto/data/pwfile && chmod 600 /mosquitto/data/pwfile && exec /usr/sbin/mosquitto -c /mosquitto/config/mosquitto.conf"
     ports:
-      - "${MQTT_PORT:-1883}:1883"
+      - "127.0.0.1:${MQTT_PORT:-1883}:1883"
     volumes:
       - ./ops/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
       - mosquitto_data:/mosquitto/data
@@ -333,11 +338,11 @@ services:
     restart: unless-stopped
     command: ["python", "/app/scripts/iot_random_pusher.py"]
     environment:
-      IOT_DATABASE_URL: postgresql://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:-ehs_dev_password}@postgres:5432/tian_iot_db
+      IOT_DATABASE_URL: postgresql://${POSTGRES_USER:-ehs}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD_required_see_env_example}@postgres:5432/tian_iot_db
       MQTT_HOST: mosquitto
       MQTT_PORT: "1883"
       MQTT_USERNAME: ${MQTT_USERNAME:-tian_iot}
-      MQTT_PASSWORD: ${MQTT_PASSWORD:-tian_iot_mqtt_pass}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:?MQTT_PASSWORD_required_see_env_example}
       SIM_BATCH_SIZE: "10"
       SIM_INTERVAL_SECONDS: "300"
     volumes:
