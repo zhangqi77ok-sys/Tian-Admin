@@ -10,7 +10,9 @@ from tian_auth_sdk.context import TenantContext
 
 from iam_service.api.deps import (
     IAMContainer,
+    ensure_authenticated_or_dev,
     get_container,
+    get_optional_actor_ctx,
     get_session,
     require_permission,
 )
@@ -33,9 +35,11 @@ async def list_dict_types(
     code: str | None = Query(default=None),
     name: str | None = Query(default=None),
     status: str | None = Query(default=None),
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> list[DictTypeOut]:
+    ensure_authenticated_or_dev(ctx)
     rows = await container.dict_service.list_types(
         session, code=code, name=name, status=status
     )
@@ -86,9 +90,11 @@ async def delete_dict_type(
 async def list_dict_items(
     type_code: str = Query(...),
     tree: bool = Query(default=False),
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> list[DictItemOut]:
+    ensure_authenticated_or_dev(ctx)
     return await container.dict_service.list_items(
         session, type_code=type_code, tree=tree
     )
@@ -136,18 +142,22 @@ async def delete_dict_item(
 
 @router.get("/map")
 async def get_dict_map(
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> dict[str, dict[str, dict[str, Any]]]:
     """返回 `{type_code: {value: {label, tag_color, parent_id}}}`，供前端缓存。"""
+    ensure_authenticated_or_dev(ctx)
     return await container.dict_service.get_dict_map(session)
 
 
 @router.post("/translate", response_model=DictTranslateResponse)
 async def translate_dict_values(
     payload: DictTranslateRequest,
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> DictTranslateResponse:
     """把 `[{type_code, value}]` 批量翻译为中文展示标签与标签颜色。"""
+    ensure_authenticated_or_dev(ctx)
     return await container.dict_service.translate_batch(session, payload)

@@ -17,6 +17,7 @@ from iam_service.api.deps import (
     ensure_authenticated_or_dev,
     ensure_permission,
     ensure_same_root,
+    ensure_tenant_same_root,
     get_container,
     get_optional_actor_ctx,
     get_session,
@@ -159,10 +160,19 @@ async def list_form_definitions(
     tenant_id: str | None = Query(default=None),
     form_key: str | None = Query(default=None),
     status_filter: str | None = Query(default=None, alias="status"),
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> list[FormDefOut]:
+    # 表单定义含字段结构，须登录且只能读本集团定义
+    ensure_authenticated_or_dev(ctx)
+    if tenant_id:
+        await ensure_tenant_same_root(
+            container, session, ctx, tenant_id, detail="禁止跨集团查看表单定义"
+        )
     stmt = select(FormDefinition).order_by(FormDefinition.form_key.asc(), FormDefinition.version.desc())
+    if ctx is not None and not is_platform_superadmin(ctx):
+        stmt = stmt.where(FormDefinition.root_tenant_id == ctx.root_tenant_id)
     if tenant_id:
         stmt = stmt.where(FormDefinition.tenant_id == tenant_id)
     if form_key:

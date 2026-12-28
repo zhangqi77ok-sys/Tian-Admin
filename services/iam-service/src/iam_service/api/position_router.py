@@ -8,11 +8,15 @@ from tian_auth_sdk.context import TenantContext
 
 from iam_service.api.deps import (
     IAMContainer,
+    ensure_authenticated_or_dev,
     ensure_same_root,
+    ensure_tenant_same_root,
     get_container,
+    get_optional_actor_ctx,
     get_session,
     is_platform_superadmin,
     require_permission,
+    resolve_scoped_root_tenant_id,
 )
 from iam_service.exceptions import ForbiddenError
 from iam_service.schemas.org import UserOut
@@ -31,11 +35,19 @@ async def list_positions(
     tenant_id: str | None = Query(default=None),
     root_tenant_id: str | None = Query(default=None),
     status: str | None = Query(default=None),
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> list[PositionOut]:
+    # 岗位供流程审批人选择器共用：须登录且强制锁定本集团
+    ensure_authenticated_or_dev(ctx)
+    scoped_root = resolve_scoped_root_tenant_id(ctx, root_tenant_id)
+    if tenant_id:
+        await ensure_tenant_same_root(
+            container, session, ctx, tenant_id, detail="禁止跨集团查看岗位"
+        )
     rows = await container.position_service.list_positions(
-        session, tenant_id=tenant_id, root_tenant_id=root_tenant_id, status=status
+        session, tenant_id=tenant_id, root_tenant_id=scoped_root, status=status
     )
     dict_map = await container.dict_service.get_dict_map(session)
     out: list[PositionOut] = []

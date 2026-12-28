@@ -314,6 +314,29 @@ def ensure_same_root(
         raise HTTPException(status_code=403, detail=detail)
 
 
+async def ensure_tenant_same_root(
+    container: IAMContainer,
+    session: AsyncSession,
+    ctx: TenantContext | None,
+    tenant_id: str,
+    *,
+    detail: str = "禁止跨集团访问其他租户数据",
+) -> None:
+    """按目标租户校验同集团：非平台操作者只能读本集团租户的数据。
+
+    目标租户不存在时对非平台一律 403，避免用 404/403 差异探测其他
+    集团租户是否存在；平台超管与无 ctx 的开发模式不受限（口径与
+    ensure_same_root 一致）。
+    """
+    if ctx is None or is_platform_superadmin(ctx):
+        return
+    try:
+        tenant = await container.tenant_service.get_tenant(session, tenant_id)
+    except Exception as exc:
+        raise HTTPException(status_code=403, detail=detail) from exc
+    ensure_same_root(ctx, tenant.root_tenant_id, detail=detail)
+
+
 def ensure_authenticated_or_dev(ctx: TenantContext | None) -> None:
     """业务端点身份防线：鉴权开启时（默认 fail-closed）无签名 ctx 一律 401。
 

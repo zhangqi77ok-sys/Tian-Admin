@@ -16,6 +16,7 @@ from iam_service.api.deps import (
     ensure_authenticated_or_dev,
     ensure_permission,
     ensure_same_root,
+    ensure_tenant_same_root,
     get_container,
     get_optional_actor_ctx,
     get_session,
@@ -463,9 +464,19 @@ async def _sync_form_record_status(
 async def list_wf_definitions(
     tenant_id: str | None = Query(default=None),
     wf_key: str | None = Query(default=None),
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
+    container: IAMContainer = Depends(get_container),
 ) -> list[WfDefOut]:
+    # 流程定义含审批走向，须登录且只能读本集团定义
+    ensure_authenticated_or_dev(ctx)
+    if tenant_id:
+        await ensure_tenant_same_root(
+            container, session, ctx, tenant_id, detail="禁止跨集团查看流程定义"
+        )
     stmt = select(WfDefinition).order_by(WfDefinition.wf_key.asc(), WfDefinition.version.desc())
+    if ctx is not None and not is_platform_superadmin(ctx):
+        stmt = stmt.where(WfDefinition.root_tenant_id == ctx.root_tenant_id)
     if tenant_id:
         stmt = stmt.where(WfDefinition.tenant_id == tenant_id)
     if wf_key:

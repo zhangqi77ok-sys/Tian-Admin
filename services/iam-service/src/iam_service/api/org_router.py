@@ -8,7 +8,9 @@ from tian_auth_sdk.context import TenantContext
 
 from iam_service.api.deps import (
     IAMContainer,
+    ensure_authenticated_or_dev,
     ensure_same_root,
+    ensure_tenant_same_root,
     get_actor_id,
     get_container,
     get_optional_actor_ctx,
@@ -57,9 +59,15 @@ async def create_department(
 @router.get("/departments", response_model=list[DepartmentOut])
 async def list_departments(
     tenant_id: str = Query(...),
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> list[DepartmentOut]:
+    # 部门树供前端选择器共用：不设权限码，但须登录且只能读本集团
+    ensure_authenticated_or_dev(ctx)
+    await ensure_tenant_same_root(
+        container, session, ctx, tenant_id, detail="禁止跨集团查看部门"
+    )
     depts = await container.org_service.list_departments(session, tenant_id)
     return [DepartmentOut.model_validate(d) for d in depts]
 
@@ -68,9 +76,14 @@ async def list_departments(
 async def resolve_department_subtree(
     dept_id: str,
     tenant_id: str = Query(...),
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> list[str]:
+    ensure_authenticated_or_dev(ctx)
+    await ensure_tenant_same_root(
+        container, session, ctx, tenant_id, detail="禁止跨集团查看部门"
+    )
     return await container.org_service.resolve_department_subtree(session, tenant_id, [dept_id])
 
 
@@ -132,9 +145,14 @@ async def create_site_grid(
 @router.get("/site-grids", response_model=list[SiteGridOut])
 async def list_site_grids(
     tenant_id: str = Query(...),
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> list[SiteGridOut]:
+    ensure_authenticated_or_dev(ctx)
+    await ensure_tenant_same_root(
+        container, session, ctx, tenant_id, detail="禁止跨集团查看安全网格"
+    )
     sites = await container.org_service.list_site_grids(session, tenant_id)
     return [SiteGridOut.model_validate(s) for s in sites]
 
@@ -143,9 +161,14 @@ async def list_site_grids(
 async def resolve_site_grid_subtree(
     site_id: str,
     tenant_id: str = Query(...),
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> list[str]:
+    ensure_authenticated_or_dev(ctx)
+    await ensure_tenant_same_root(
+        container, session, ctx, tenant_id, detail="禁止跨集团查看安全网格"
+    )
     return await container.org_service.resolve_site_grid_subtree(session, tenant_id, [site_id])
 
 
@@ -217,7 +240,12 @@ async def list_users(
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> list[UserOut]:
+    ensure_authenticated_or_dev(ctx)
     scoped_root = resolve_scoped_root_tenant_id(ctx, root_tenant_id)
+    if tenant_id:
+        await ensure_tenant_same_root(
+            container, session, ctx, tenant_id, detail="禁止跨集团查看用户"
+        )
     users = await container.org_service.list_users(
         session, tenant_id=tenant_id, root_tenant_id=scoped_root
     )
@@ -258,6 +286,7 @@ async def get_user(
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> UserOut:
+    ensure_authenticated_or_dev(ctx)
     user = await container.org_service.get_user(session, user_id)
     if ctx is not None and not is_platform_superadmin(ctx) and user.root_tenant_id != ctx.root_tenant_id:
         raise CrossTenantAccessError("无权查看其他集团用户信息")

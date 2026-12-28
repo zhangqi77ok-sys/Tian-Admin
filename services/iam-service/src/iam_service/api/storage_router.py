@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import mimetypes
 import re
+import time
 from datetime import UTC, datetime
 from email import policy as email_policy
 from email.parser import BytesParser
@@ -21,11 +23,14 @@ from tian_auth_sdk.token import decrypt_field, encrypt_field
 
 from iam_service.api.deps import (
     IAMContainer,
+    ensure_tenant_same_root,
     get_container,
+    get_optional_actor_ctx,
     get_session,
     is_platform_superadmin,
     require_actor_ctx,
     require_platform_superadmin,
+    service_auth_required,
 )
 from iam_service.exceptions import ConflictError, IAMError, NotFoundError
 from iam_service.models.storage import StorageConfig, StoredFile
@@ -137,7 +142,29 @@ def _cfg_to_out(cfg: StorageConfig, file_count: int = 0) -> StorageConfigOut:
     )
 
 
-def _file_to_out(f: StoredFile, cfg_name: str = "") -> StoredFileOut:
+# 文件预览走 <img src> 无法带 Authorization，改用短期 HMAC 签名 URL：
+# 签名绑定 file_id 与过期时间，密钥为内部上下文密钥，默认 1 小时有效。
+_FILE_URL_TTL_SECONDS = 3600
+
+
+def _sign_file_url(secret: str, file_id: str) -> str:
+    exp = int(time.time()) + _FILE_URL_TTL_SECONDS
+    sig = hmac.new(
+        secret.encode("utf-8"), f"file:{file_id}:{exp}".encode(), hashlib.sha256
+    ).hexdigest()
+    return f"/iam-api/api/v1/files/{file_id}/content?exp={exp}&token={sig}"
+
+
+def _verify_file_token(secret: str, file_id: str, exp: int | None, token: str | None) -> bool:
+    if not token or exp is None or exp < int(time.time()):
+        return False
+    expected = hmac.new(
+        secret.encode("utf-8"), f"file:{file_id}:{exp}".encode(), hashlib.sha256
+    ).hexdigest()
+    return hmac.compare_digest(expected, token)
+
+
+def _file_to_out(f: StoredFile, cfg_name: str = "", *, secret: str = "") -> StoredFileOut:
     return StoredFileOut(
         id=f.id,
         tenant_id=f.tenant_id,
@@ -154,7 +181,7 @@ def _file_to_out(f: StoredFile, cfg_name: str = "") -> StoredFileOut:
         size_bytes=f.size_bytes,
         sha256=f.sha256,
         uploaded_by=f.uploaded_by,
-        url=f"/iam-api/api/v1/files/{f.id}/content",
+        url=_sign_file_url(secret, f.id) if secret else f"/iam-api/api/v1/files/{f.id}/content",
         created_at=f.created_at,
     )
 
@@ -378,6 +405,10 @@ async def upload_file(
     biz_id = fields.get("biz_id") or None
     tenant_id = fields.get("tenant_id") or None
 
+    if tenant_id:
+        await ensure_tenant_same_root(
+            container, session, ctx, tenant_id, detail="禁止为其他集团上传文件"
+        )
     cfg = (
         await session.execute(
             select(StorageConfig)
@@ -433,7 +464,7 @@ async def upload_file(
     )
     session.add(rec)
     await session.flush()
-    return _file_to_out(rec, cfg.name)
+    return _file_to_out(rec, cfg.name, secret=container.settings.internal_context_secret)
 
 
 @router.get("/files", response_model=list[StoredFileOut])
@@ -444,6 +475,7 @@ async def list_files(
     limit: int = Query(default=100, ge=1, le=500),
     ctx: TenantContext = Depends(require_actor_ctx),
     session: AsyncSession = Depends(get_session),
+    container: IAMContainer = Depends(get_container),
 ) -> list[StoredFileOut]:
     stmt = select(StoredFile).order_by(StoredFile.created_at.desc()).limit(limit)
     if not is_platform_superadmin(ctx):
@@ -461,19 +493,44 @@ async def list_files(
             await session.execute(select(StorageConfig.id, StorageConfig.name))
         ).all()
     }
-    return [_file_to_out(f, cfg_names.get(f.storage_config_id, f.provider_type)) for f in rows]
+    return [
+        _file_to_out(
+            f,
+            cfg_names.get(f.storage_config_id, f.provider_type),
+            secret=container.settings.internal_context_secret,
+        )
+        for f in rows
+    ]
 
 
 @router.get("/files/{file_id}/content")
 async def download_file_content(
     file_id: str,
+    exp: int | None = Query(default=None),
+    token: str | None = Query(default=None),
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> Response:
-    """Resolve and stream file bytes from the ORIGINAL storage channel that uploaded it."""
+    """按原始存储渠道回源文件字节；须持短期签名 URL 或本集团登录态。"""
     rec = await session.get(StoredFile, file_id)
     if rec is None:
         raise NotFoundError("文件不存在")
+    signed = _verify_file_token(
+        container.settings.internal_context_secret, file_id, exp, token
+    )
+    if not signed:
+        if ctx is None:
+            if service_auth_required():
+                raise IAMError(
+                    "文件下载须持签名 URL 或登录态",
+                    code="FILE_AUTH_REQUIRED",
+                    status_code=401,
+                )
+        elif not is_platform_superadmin(ctx) and rec.root_tenant_id != ctx.root_tenant_id:
+            raise IAMError(
+                "无权下载其他集团的文件", code="CROSS_TENANT_FORBIDDEN", status_code=403
+            )
     cfg = await session.get(StorageConfig, rec.storage_config_id)
     if cfg is None:
         raise IAMError("文件关联的历史存储渠道已丢失", code="STORAGE_CONFIG_MISSING", status_code=500)

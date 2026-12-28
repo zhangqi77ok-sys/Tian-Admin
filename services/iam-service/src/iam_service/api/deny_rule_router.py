@@ -14,8 +14,10 @@ from tian_auth_sdk.context import TenantContext
 from iam_service.api.deps import (
     IAMContainer,
     ensure_same_root,
+    ensure_tenant_same_root,
     get_container,
     get_session,
+    is_platform_superadmin,
     require_permission,
 )
 from iam_service.exceptions import IAMError, NotFoundError
@@ -120,9 +122,18 @@ async def list_deny_rules(
     subject_id: str | None = Query(default=None),
     module_key: str | None = Query(default=None),
     tenant_id: str | None = Query(default=None),
+    ctx: TenantContext | None = Depends(require_permission("iam:governance:manage")),
     session: AsyncSession = Depends(get_session),
+    container: IAMContainer = Depends(get_container),
 ) -> list[DataDenyRuleOut]:
+    # deny 规则暴露数据限制防线，须治理权限且强制锁定本集团
+    if tenant_id:
+        await ensure_tenant_same_root(
+            container, session, ctx, tenant_id, detail="禁止跨集团查看数据限制规则"
+        )
     stmt = select(DataDenyRule).order_by(DataDenyRule.created_at.desc())
+    if ctx is not None and not is_platform_superadmin(ctx):
+        stmt = stmt.where(DataDenyRule.root_tenant_id == ctx.root_tenant_id)
     if subject_type:
         stmt = stmt.where(DataDenyRule.subject_type == subject_type.upper())
     if subject_id:

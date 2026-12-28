@@ -8,6 +8,7 @@ from tian_auth_sdk.context import TenantContext
 
 from iam_service.api.deps import (
     IAMContainer,
+    ensure_authenticated_or_dev,
     ensure_same_root,
     get_actor_id,
     get_container,
@@ -59,6 +60,7 @@ async def list_tenants(
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> list[TenantOut]:
+    ensure_authenticated_or_dev(ctx)
     scoped_root = resolve_scoped_root_tenant_id(ctx, root_tenant_id)
     tenants = await container.tenant_service.list_tenants(
         session, root_tenant_id=scoped_root
@@ -103,6 +105,7 @@ async def get_tenant(
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> TenantOut:
+    ensure_authenticated_or_dev(ctx)
     tenant = await container.tenant_service.get_tenant(session, tenant_id)
     if ctx is not None and not is_platform_superadmin(ctx) and tenant.root_tenant_id != ctx.root_tenant_id:
         raise CrossTenantAccessError("无权查看其他集团租户信息")
@@ -118,9 +121,14 @@ async def get_tenant(
 @router.get("/{tenant_id}/menus", response_model=dict[str, list[str]])
 async def get_tenant_menus(
     tenant_id: str,
+    ctx: TenantContext | None = Depends(
+        require_permission("iam:tenant:manage", "iam:tenant:update", "iam:tenant:create")
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> dict[str, list[str]]:
+    tenant = await container.tenant_service.get_tenant(session, tenant_id)
+    ensure_same_root(ctx, tenant.root_tenant_id, detail="禁止跨集团查看租户菜单")
     menu_ids = await container.tenant_service.get_tenant_menu_ids(session, tenant_id)
     return {"menu_ids": menu_ids}
 
@@ -148,9 +156,14 @@ async def update_tenant_menus(
 async def list_descendants(
     tenant_id: str,
     include_self: bool = Query(default=True),
+    ctx: TenantContext | None = Depends(
+        require_permission("iam:tenant:manage", "iam:tenant:update", "iam:tenant:create")
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> list[TenantOut]:
+    tenant = await container.tenant_service.get_tenant(session, tenant_id)
+    ensure_same_root(ctx, tenant.root_tenant_id, detail="禁止跨集团查看租户子树")
     tenants = await container.tenant_service.list_descendants(
         session, tenant_id, include_self=include_self
     )
@@ -164,12 +177,21 @@ async def check_subtree_drilldown(
     actor_root_tenant_id: str | None = Query(default=None),
     actor_scope_path: str | None = Query(default=None),
     enforce: bool = Query(default=False),
-    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
+    ctx: TenantContext | None = Depends(
+        require_permission("iam:tenant:drilldown", "iam:tenant:manage")
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> DrilldownCheckResponse:
-    root_id = actor_root_tenant_id or (ctx.root_tenant_id if ctx else None)
-    scope_path = actor_scope_path or (ctx.effective_tenant_path if ctx else None)
+    # actor 身份只认签名 ctx，查询参数与 ctx 不一致即伪造探测，直接拒绝；
+    # 仅无 ctx 的开发模式才回退到查询参数（存量测试口径）。
+    if ctx is not None and not is_platform_superadmin(ctx):
+        if actor_root_tenant_id and actor_root_tenant_id != ctx.root_tenant_id:
+            raise CrossTenantAccessError("禁止伪造其他集团身份做权限校验")
+        if actor_scope_path and actor_scope_path.strip("/") != ctx.effective_tenant_path.strip("/"):
+            raise CrossTenantAccessError("禁止伪造其他租户作用域做权限校验")
+    root_id = (ctx.root_tenant_id if ctx else None) or actor_root_tenant_id
+    scope_path = (ctx.effective_tenant_path if ctx else None) or actor_scope_path
     if not root_id or not scope_path:
         raise ValidationError(
             "Provide actor_root_tenant_id and actor_scope_path (or authenticate with Bearer token)."

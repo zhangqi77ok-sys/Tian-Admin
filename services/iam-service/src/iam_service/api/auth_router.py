@@ -133,6 +133,13 @@ async def discover_accessible_tenants(
     resolved_user_id = user_id or (ctx.user_id if ctx else None)
     if not resolved_user_id:
         raise ValidationError("Provide user_id query parameter or Bearer token.")
+    # 可访问租户清单只能查本人；查他人须平台超管或本集团用户管理员
+    if ctx is not None and resolved_user_id != ctx.user_id and not is_platform_superadmin(ctx):
+        await ensure_permission(container, session, ctx, "iam:user:manage")
+        target = await container.org_service.get_user(session, resolved_user_id)
+        ensure_same_root(ctx, target.root_tenant_id, detail="禁止查看其他集团用户的可访问租户")
+    elif ctx is None and service_auth_required():
+        raise HTTPException(status_code=401, detail="Authentication required.")
     return await container.auth_service.discover_accessible_tenants(session, resolved_user_id)
 
 

@@ -12,8 +12,10 @@ from tian_auth_sdk.token import sign_internal_context
 
 from iam_service.api.deps import (
     IAMContainer,
+    ensure_authenticated_or_dev,
     ensure_grantable_permissions,
     ensure_same_root,
+    ensure_tenant_same_root,
     get_actor_id,
     get_container,
     get_optional_actor_ctx,
@@ -61,9 +63,19 @@ async def create_permission(
 
 @router.get("/permissions", response_model=list[PermissionOut])
 async def list_permissions(
+    _ctx: TenantContext | None = Depends(
+        require_permission(
+            "iam:role:manage",
+            "iam:role:create",
+            "iam:role:update",
+            "iam:governance:manage",
+            "iam:simulator:use",
+        )
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> list[PermissionOut]:
+    # 权限目录供角色编辑/治理模拟使用，低权限账号不得枚举全部权限码
     perms = await container.rbac_compiler.list_permissions(session)
     return [PermissionOut.model_validate(p) for p in perms]
 
@@ -126,7 +138,12 @@ async def list_roles(
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> list[RoleOut]:
+    ensure_authenticated_or_dev(ctx)
     scoped_root = resolve_scoped_root_tenant_id(ctx, root_tenant_id)
+    if tenant_id:
+        await ensure_tenant_same_root(
+            container, session, ctx, tenant_id, detail="禁止跨集团查看角色"
+        )
     rows = await container.rbac_compiler.list_roles(
         session, tenant_id=tenant_id, root_tenant_id=scoped_root
     )
@@ -149,10 +166,20 @@ async def list_roles(
 @router.get("/roles/{role_id}", response_model=RoleOut)
 async def get_role(
     role_id: str,
+    ctx: TenantContext | None = Depends(
+        require_permission(
+            "iam:role:manage",
+            "iam:role:create",
+            "iam:role:update",
+            "iam:role:delete",
+            "iam:role:assign_menus",
+        )
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> RoleOut:
     role, perms, scopes = await container.rbac_compiler.get_role_details(session, role_id)
+    ensure_same_root(ctx, role.root_tenant_id, detail="禁止跨集团查看角色")
     dict_map = await container.dict_service.get_dict_map(session)
     out = RoleOut.model_validate(role)
     out.permission_codes = perms
@@ -209,9 +236,16 @@ async def delete_role(
 @router.get("/roles/{role_id}/menus", response_model=dict[str, list[str]])
 async def get_role_menus(
     role_id: str,
+    ctx: TenantContext | None = Depends(
+        require_permission(
+            "iam:role:manage", "iam:role:update", "iam:role:assign_menus"
+        )
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> dict[str, list[str]]:
+    existing, _, _ = await container.rbac_compiler.get_role_details(session, role_id)
+    ensure_same_root(ctx, existing.root_tenant_id, detail="禁止跨集团查看角色菜单")
     menu_ids = await container.rbac_compiler.get_role_menu_ids(session, role_id)
     return {"menu_ids": menu_ids}
 

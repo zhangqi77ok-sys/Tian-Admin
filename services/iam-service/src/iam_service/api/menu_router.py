@@ -8,7 +8,9 @@ from tian_auth_sdk.context import TenantContext
 
 from iam_service.api.deps import (
     IAMContainer,
+    ensure_authenticated_or_dev,
     get_container,
+    get_optional_actor_ctx,
     get_session,
     require_actor_ctx,
     require_platform_superadmin,
@@ -21,9 +23,11 @@ router = APIRouter(prefix="/api/v1/menus", tags=["menus"])
 @router.get("", response_model=list[MenuOut])
 async def list_menus(
     tree: bool = Query(default=True),
+    ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> list[MenuOut]:
+    ensure_authenticated_or_dev(ctx)
     return await container.menu_service.list_menus(session, tree=tree)
 
 
