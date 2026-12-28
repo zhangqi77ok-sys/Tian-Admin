@@ -1,4 +1,9 @@
-"""FastAPI app for ai-service: Model Gateway, Multi-Tenant RAG, MCP OBO Gateway, and HITL."""
+"""ai-service 的 FastAPI 应用：模型网关、多租户 RAG、MCP 代理网关与 HITL。
+
+身份口径与下游服务一致：鉴权开启时租户/用户只认中间件注入的
+签名 ctx，请求体声称值仅作一致性核对，不一致一律 403，杜绝
+AI 混淆代理人跨集团操作；显式关闭鉴权的本地开发保持兼容。
+"""
 
 from __future__ import annotations
 
@@ -11,10 +16,10 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query, status
+from fastapi import FastAPI, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
-from tian_auth_sdk.service_auth import install_service_auth
 from tian_auth_sdk.context import ActorType, TenantContext
+from tian_auth_sdk.service_auth import enforce_ctx_identity, install_service_auth
 from tian_contracts.ai import (
     HitlApprovalTicket,
     McpToolCallRequest,
@@ -133,6 +138,27 @@ class TextToFormRequest(BaseModel):
 
 
 ToolExecutor = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
+
+
+def _verified_identity(
+    request: Request,
+    *,
+    tenant_id: str,
+    root_tenant_id: str | None = None,
+    user_id: str | None = None,
+) -> tuple[str, str | None, TenantContext | None]:
+    """核对请求体声称的租户/集团/用户与已验证 ctx 是否一致。
+
+    返回应实际使用的 (tenant_id, root_tenant_id, ctx)：普通用户
+    一律以 ctx 覆盖声称值；SYSTEM 上下文可代任意租户执行、保留
+    声称值；显式关闭鉴权的本地开发无 ctx，同样保留声称值。
+    """
+    ctx = enforce_ctx_identity(
+        request, tenant_id=tenant_id, root_tenant_id=root_tenant_id, user_id=user_id
+    )
+    if ctx is None or ctx.actor_type == ActorType.SYSTEM:
+        return tenant_id, root_tenant_id, ctx
+    return ctx.effective_tenant_id, ctx.root_tenant_id, ctx
 
 
 def create_ai_app(*, broker: EventBroker | None = None, valkey_url: str | None = None) -> FastAPI:
@@ -267,13 +293,16 @@ def create_ai_app(*, broker: EventBroker | None = None, valkey_url: str | None =
         return AI_PLUGIN_MANIFEST.model_dump(mode="json")
 
     @app.post("/api/v1/ai/quotas")
-    async def set_quota(body: TenantTokenQuota) -> dict[str, Any]:
+    async def set_quota(body: TenantTokenQuota, request: Request) -> dict[str, Any]:
+        tenant_id, _, _ = _verified_identity(request, tenant_id=body.tenant_id)
+        body = body.model_copy(update={"tenant_id": tenant_id})
         quotas[body.tenant_id] = body
         await _persist_quota(body)
         return body.model_dump(mode="json")
 
     @app.post("/api/v1/ai/completions")
-    async def invoke_completion(body: CompletionRequest) -> dict[str, Any]:
+    async def invoke_completion(body: CompletionRequest, request: Request) -> dict[str, Any]:
+        body.tenant_id, _, _ = _verified_identity(request, tenant_id=body.tenant_id)
         quota = quotas.get(body.tenant_id) or TenantTokenQuota(tenant_id=body.tenant_id)
         if quota.used_today + body.estimated_tokens > quota.daily_limit:
             raise HTTPException(
@@ -304,7 +333,10 @@ def create_ai_app(*, broker: EventBroker | None = None, valkey_url: str | None =
         }
 
     @app.post("/api/v1/ai/rag/ingest", status_code=status.HTTP_201_CREATED)
-    async def rag_ingest(body: RagIngestRequest) -> dict[str, Any]:
+    async def rag_ingest(body: RagIngestRequest, request: Request) -> dict[str, Any]:
+        body.tenant_id, body.root_tenant_id, _ = _verified_identity(
+            request, tenant_id=body.tenant_id, root_tenant_id=body.root_tenant_id
+        )
         chunk = RagChunk(
             chunk_id=str(uuid.uuid4()),
             tenant_id=body.tenant_id,
@@ -322,15 +354,16 @@ def create_ai_app(*, broker: EventBroker | None = None, valkey_url: str | None =
         return {"chunk_id": chunk.chunk_id, "tenant_id": chunk.tenant_id}
 
     @app.post("/api/v1/ai/rag/search")
-    async def rag_search(body: RagSearchRequest) -> dict[str, Any]:
-        """Tenant-isolated RAG retrieval enforcing mandatory tenant_id & dept/role pre-filtering."""
+    async def rag_search(body: RagSearchRequest, request: Request) -> dict[str, Any]:
+        """租户隔离的 RAG 检索：租户只认已验证 ctx，部门/角色做预过滤。"""
+        body.tenant_id, _, _ = _verified_identity(request, tenant_id=body.tenant_id)
         q_vec = _deterministic_embed(body.query)
         user_depts = set(body.user_dept_ids)
         user_roles = set(body.user_roles)
 
         scored: list[tuple[float, RagChunk]] = []
         for ch in rag_chunks:
-            # Strict physical/logical tenant boundary: NEVER leak cross-tenant chunks
+            # 严格租户边界：绝不泄漏跨租户分片
             if ch.tenant_id != body.tenant_id:
                 continue
             if ch.allowed_dept_ids and not (user_depts & set(ch.allowed_dept_ids)):
@@ -362,7 +395,20 @@ def create_ai_app(*, broker: EventBroker | None = None, valkey_url: str | None =
         return [t.model_dump(mode="json") for t in tool_defs.values()]
 
     @app.post("/api/v1/ai/mcp/invoke")
-    async def invoke_mcp_tool(body: McpInvokeEnvelope) -> dict[str, Any]:
+    async def invoke_mcp_tool(body: McpInvokeEnvelope, request: Request) -> dict[str, Any]:
+        body.tenant_id, body.root_tenant_id, verified_ctx = _verified_identity(
+            request,
+            tenant_id=body.tenant_id,
+            root_tenant_id=body.root_tenant_id,
+            user_id=body.acting_on_behalf_of,
+        )
+        if (
+            verified_ctx is not None
+            and verified_ctx.actor_type != ActorType.SYSTEM
+            and not body.acting_on_behalf_of
+        ):
+            # 代理执行必须绑定终端用户：未声称时以已验证 ctx 用户为准
+            body.acting_on_behalf_of = verified_ctx.user_id
         tool = tool_defs.get(body.request.tool_name)
         if tool is None:
             raise HTTPException(status_code=404, detail=f"MCP tool {body.request.tool_name!r} not found.")
@@ -396,7 +442,7 @@ def create_ai_app(*, broker: EventBroker | None = None, valkey_url: str | None =
                 reason=f"{exc.code}: {exc.reason}",
             ).model_dump(mode="json")
 
-        # High-risk mutation -> suspend for HITL approval (Temporal/Workflow integration)
+        # 高危变更先挂起等待 HITL 审批（Temporal/Workflow 集成）
         if tool.requires_hitl:
             ticket = HitlApprovalTicket(
                 ticket_id=str(uuid.uuid4()),
@@ -432,7 +478,12 @@ def create_ai_app(*, broker: EventBroker | None = None, valkey_url: str | None =
         )
 
     @app.post("/api/v1/ai/hitl/{ticket_id}/resolve")
-    async def resolve_hitl(ticket_id: str, body: HitlResolveRequest) -> dict[str, Any]:
+    async def resolve_hitl(
+        ticket_id: str, body: HitlResolveRequest, request: Request
+    ) -> dict[str, Any]:
+        body.tenant_id, _, _ = _verified_identity(
+            request, tenant_id=body.tenant_id, user_id=body.reviewer_id
+        )
         ticket = hitl_tickets.get(ticket_id)
         if ticket is None or ticket.tenant_id != body.tenant_id:
             raise HTTPException(status_code=404, detail="HITL approval ticket not found.")
@@ -472,8 +523,9 @@ def create_ai_app(*, broker: EventBroker | None = None, valkey_url: str | None =
         }
 
     @app.post("/api/v1/ai/forms/generate")
-    async def text_to_formily(body: TextToFormRequest) -> dict[str, Any]:
-        """Generate a starter Formily JSON Schema + elastic slot mapping from a natural language prompt."""
+    async def text_to_formily(body: TextToFormRequest, request: Request) -> dict[str, Any]:
+        """由自然语言需求生成 Formily JSON Schema 初稿与弹性槽位映射。"""
+        body.tenant_id, _, _ = _verified_identity(request, tenant_id=body.tenant_id)
         props: dict[str, Any] = {
             "title": {"type": "string", "title": "标题"},
             "description": {"type": "string", "title": "详细说明"},
@@ -493,7 +545,8 @@ def create_ai_app(*, broker: EventBroker | None = None, valkey_url: str | None =
         }
 
     @app.get("/api/v1/ai/hitl")
-    async def list_hitl(tenant_id: str = Query(...)) -> list[dict[str, Any]]:
+    async def list_hitl(request: Request, tenant_id: str = Query(...)) -> list[dict[str, Any]]:
+        tenant_id, _, _ = _verified_identity(request, tenant_id=tenant_id)
         return [t.model_dump(mode="json") for t in hitl_tickets.values() if t.tenant_id == tenant_id]
 
     return app

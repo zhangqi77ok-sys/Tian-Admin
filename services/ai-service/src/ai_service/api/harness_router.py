@@ -67,7 +67,14 @@ def _mask_key(api_key: str) -> str:
 
 
 def _extract_identity(request: Request) -> tuple[str, str, str, str | None, str]:
-    """从零信任中间件注入的 TenantContext 提取身份（单测未启中间件时兜底默认）。"""
+    """从零信任中间件注入的 TenantContext 提取身份。
+
+    鉴权开启却无已验证 ctx（中间件被绕过或豁免误配）时直接 401，
+    绝不信任 X-Tenant-Id 头冒充任意集团；只有显式关闭鉴权的本地
+    开发才回退请求头声称值（存量测试口径）。
+    """
+    from tian_auth_sdk.service_auth import service_auth_required
+
     ctx = getattr(request.state, "tenant_context", None)
     auth_hdr = request.headers.get("Authorization", "")
     bearer = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else None
@@ -79,6 +86,11 @@ def _extract_identity(request: Request) -> tuple[str, str, str, str | None, str]
             str(ctx.root_tenant_id),
             bearer,
             trace_id,
+        )
+    if service_auth_required():
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="缺少已验证的租户上下文，拒绝执行。",
         )
     fallback_tid = request.headers.get("X-Tenant-Id") or "default"
     return ("anonymous", fallback_tid, fallback_tid, bearer, trace_id)
