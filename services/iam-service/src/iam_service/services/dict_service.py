@@ -1,7 +1,11 @@
-"""Tree & Flat Dictionary Management + Backend Auto-Translation Service."""
+"""字典类型/字典项管理与后端标签自动翻译服务。"""
 
 from __future__ import annotations
 
+import asyncio
+import copy
+import time
+from collections.abc import Callable
 from typing import Any
 
 from sqlalchemy import select
@@ -88,7 +92,31 @@ DEFAULT_FALLBACK_LABELS: dict[str, dict[str, str]] = {
 
 
 class DictService:
-    """Manages dictionary types, flat/tree dictionary items, and backend label translation."""
+    """字典类型、平铺/树形字典项管理与后端标签翻译。
+
+    翻译映射是全局只读标签数据（不含租户维度），被几乎每个列表
+    端点调用，故做进程内缓存：TTL 内只查一次库，冷启动/过期时
+    单飞加载防击穿，本进程内任何字典写操作立即失效；跨进程
+    变更的陈旧窗口由 TTL 界定。返回值深拷贝，调用方篡改不
+    污染缓存。
+    """
+
+    def __init__(
+        self,
+        *,
+        cache_ttl_seconds: float = 30.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._cache_ttl_seconds = cache_ttl_seconds
+        self._clock = clock
+        self._dict_map_cache: dict[str, dict[str, dict[str, Any]]] | None = None
+        self._dict_map_cached_at: float = 0.0
+        self._dict_map_lock = asyncio.Lock()
+
+    def invalidate_dict_map(self) -> None:
+        """字典写操作后立即失效翻译映射缓存，下一次读回源查库。"""
+        self._dict_map_cache = None
+        self._dict_map_cached_at = 0.0
 
     # ---- DictType CRUD ----
 
@@ -145,6 +173,7 @@ class DictService:
         )
         session.add(dt)
         await session.flush()
+        self.invalidate_dict_map()
         return dt
 
     async def update_type(
@@ -163,12 +192,14 @@ class DictService:
         if payload.remark is not None:
             dt.remark = payload.remark
         await session.flush()
+        self.invalidate_dict_map()
         return dt
 
     async def delete_type(self, session: AsyncSession, type_id: str) -> None:
         dt = await self.get_type(session, type_id)
         await session.delete(dt)
         await session.flush()
+        self.invalidate_dict_map()
 
     # ---- DictItem CRUD & Tree Builder ----
 
@@ -230,6 +261,7 @@ class DictService:
         )
         session.add(item)
         await session.flush()
+        self.invalidate_dict_map()
         return item
 
     async def update_item(
@@ -289,6 +321,7 @@ class DictService:
                     desc_item.path = new_path + desc_item.path[len(old_path) :]
 
         await session.flush()
+        self.invalidate_dict_map()
         return item
 
     async def delete_item(self, session: AsyncSession, item_id: str) -> None:
@@ -299,6 +332,7 @@ class DictService:
             raise NotFoundError(f"Dict item '{item_id}' not found.")
         await session.delete(item)
         await session.flush()
+        self.invalidate_dict_map()
 
     async def list_items(
         self,
@@ -337,7 +371,40 @@ class DictService:
         self,
         session: AsyncSession,
     ) -> dict[str, dict[str, dict[str, Any]]]:
-        """Return `{type_code: {value: {label, tag_color, parent_id}}}` for all active items."""
+        """返回全部启用字典项的翻译映射 `{type_code: {value: {...}}}`。
+
+        TTL 内直接返回缓存深拷贝（零查库）；冷启动或过期时单飞
+        加载，并发请求只打一次库。会话带未提交变更时绕过缓存
+        且不回填，避免把未提交/可能回滚的数据缓存下来。
+        """
+        if session.new or session.dirty or session.deleted:
+            return await self._load_dict_map(session)
+        cached = self._fresh_dict_map()
+        if cached is not None:
+            return copy.deepcopy(cached)
+        async with self._dict_map_lock:
+            # 等锁期间可能已被其他协程加载完成，二次检查避免重复查库
+            cached = self._fresh_dict_map()
+            if cached is not None:
+                return copy.deepcopy(cached)
+            mapping = await self._load_dict_map(session)
+            self._dict_map_cache = mapping
+            self._dict_map_cached_at = self._clock()
+            return copy.deepcopy(mapping)
+
+    def _fresh_dict_map(self) -> dict[str, dict[str, dict[str, Any]]] | None:
+        """缓存存在且未过期时返回，否则返回 None。"""
+        if self._dict_map_cache is None:
+            return None
+        if self._clock() - self._dict_map_cached_at >= self._cache_ttl_seconds:
+            return None
+        return self._dict_map_cache
+
+    async def _load_dict_map(
+        self,
+        session: AsyncSession,
+    ) -> dict[str, dict[str, dict[str, Any]]]:
+        """全表扫描启用字典项构建翻译映射（缓存未命中时才走）。"""
         rows = list(
             (
                 await session.execute(
