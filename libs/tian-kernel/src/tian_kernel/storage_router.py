@@ -1,4 +1,4 @@
-"""Dynamic DB vs. Table sharding router with hot-reloadable connection pools & online dual-write migration."""
+"""动态分库/分表路由：热加载连接池、在线双写迁移与 RLS 上下文绑定。"""
 
 from __future__ import annotations
 
@@ -8,9 +8,9 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
-from tian_auth_sdk.context import TenantContext
+from tian_auth_sdk.context import TenantContext, get_tenant_context, tenant_context_scope
+from tian_auth_sdk.rls import attach_pg_rls_listener
 from tian_contracts.storage import IsolationMode, MigrationState, TenantStoragePolicy
 
 
@@ -34,11 +34,13 @@ class DynamicEngineRegistry:
         self._engines: dict[str, AsyncEngine] = {}
         self._urls: dict[str, str] = {}
         if default_engine is not None:
+            attach_pg_rls_listener(default_engine)
             self._engines["default"] = default_engine
 
     def register_engine(
         self, shard_key: str, engine: AsyncEngine, *, database_url: str | None = None
     ) -> None:
+        attach_pg_rls_listener(engine)
         self._engines[shard_key] = engine
         if database_url:
             self._urls[shard_key] = database_url
@@ -58,6 +60,7 @@ class DynamicEngineRegistry:
         if not database_url.startswith("sqlite"):
             engine_kwargs.update({"pool_size": 10, "max_overflow": 20, "pool_recycle": 1800})
         engine = create_async_engine(database_url, **engine_kwargs)
+        attach_pg_rls_listener(engine)
         self._engines[shard_key] = engine
         self._urls[shard_key] = database_url
         return engine
@@ -156,27 +159,26 @@ class StorageTopologyRouter:
 
     @asynccontextmanager
     async def session(self, ctx: TenantContext) -> AsyncIterator[tuple[AsyncSession, ResolvedStorageTarget]]:
-        """Yield a transaction-scoped AsyncSession bound to the tenant's dynamic DB/table target."""
+        """产出绑定租户动态库/表目标的事务级会话。
+
+        RLS 的 GUC 由引擎监听器按 ContextVar 中的已验证 ctx 注入；
+        此处只负责绑定上下文（事件回调等无中间件路径靠传入的 ctx，
+        已有同集团的中间件 ctx 时保留它，不被合成 ctx 覆盖）。
+        """
         target = self.resolve(ctx)
         maker = async_sessionmaker(target.engine, expire_on_commit=False)
-        async with maker() as sess:
-            if target.schema_translate_map:
-                conn = await sess.connection()
-                await conn.execution_options(schema_translate_map=target.schema_translate_map)
-            if target.apply_rls and target.engine.dialect.name == "postgresql":
-                await sess.execute(
-                    text("SELECT set_config('app.current_tenant_id', :tid, true)"),
-                    {"tid": ctx.effective_tenant_id},
-                )
-                await sess.execute(
-                    text("SELECT set_config('app.current_root_tenant_id', :rtid, true)"),
-                    {"rtid": ctx.root_tenant_id},
-                )
-            yield sess, target
+        bound = get_tenant_context()
+        effective = bound if bound is not None and bound.root_tenant_id == ctx.root_tenant_id else ctx
+        with tenant_context_scope(effective):
+            async with maker() as sess:
+                if target.schema_translate_map:
+                    conn = await sess.connection()
+                    await conn.execution_options(schema_translate_map=target.schema_translate_map)
+                yield sess, target
 
     @asynccontextmanager
     async def dual_write_session(self, target: ResolvedStorageTarget) -> AsyncIterator[AsyncSession | None]:
-        """Yield a secondary AsyncSession during online DUAL_WRITE migration, or None otherwise."""
+        """在线双写迁移的副会话（沿用主会话已绑定的 ctx），无双写目标时产出 None。"""
         if target.dual_write_engine is None:
             yield None
             return

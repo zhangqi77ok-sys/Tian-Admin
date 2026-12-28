@@ -15,6 +15,7 @@ from fastapi import FastAPI
 from sqlalchemy import inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from tian_auth_sdk.contracts import DataScopeType, RiskTier
+from tian_auth_sdk.rls import system_bypass_scope
 from tian_auth_sdk.token import encrypt_field
 
 from iam_service.api.deps import IAMContainer
@@ -79,11 +80,12 @@ def _user_summary(u: User, role_code: str, password: str = DEMO_PASSWORD) -> dic
 
 
 async def _ensure_schema_exists(container: IAMContainer) -> None:
-    """Create tables only when schema has not already been migrated (e.g., fresh SQLite tests)."""
-    async with container.db.engine.connect() as conn:
-        already_migrated = await conn.run_sync(
-            lambda sync_conn: inspect(sync_conn).has_table("iam_tenants")
-        )
+    """仅当 schema 尚未迁移时建表（如全新 SQLite 测试），系统路径走 bypass。"""
+    with system_bypass_scope():
+        async with container.db.engine.connect() as conn:
+            already_migrated = await conn.run_sync(
+                lambda sync_conn: inspect(sync_conn).has_table("iam_tenants")
+            )
     if not already_migrated:
         await container.db.init_schema()
 
@@ -149,6 +151,19 @@ async def _ensure_platform_super_admin(
 
 
 async def bootstrap_platform_admin(
+    app: FastAPI,
+    *,
+    username: str,
+    password: str,
+) -> dict[str, Any]:
+    """首个平台管理员 bootstrap 入口：无用户 ctx，显式系统 bypass。"""
+    with system_bypass_scope():
+        return await _bootstrap_platform_admin_inner(
+            app, username=username, password=password
+        )
+
+
+async def _bootstrap_platform_admin_inner(
     app: FastAPI,
     *,
     username: str,
@@ -1516,7 +1531,13 @@ async def _collect_existing_meta(
 
 
 async def seed_demo_data(app: FastAPI) -> dict[str, Any]:
-    """Idempotently seed platform super admin, tenants, org trees, dicts, menus, positions & RBAC."""
+    """演示种子入口：无用户 ctx，显式系统 bypass（仅限本地开发）。"""
+    with system_bypass_scope():
+        return await _seed_demo_data_inner(app)
+
+
+async def _seed_demo_data_inner(app: FastAPI) -> dict[str, Any]:
+    """幂等种入平台超管、租户、组织树、字典、菜单、岗位与 RBAC。"""
     container: IAMContainer = app.state.container
     await _ensure_schema_exists(container)
 

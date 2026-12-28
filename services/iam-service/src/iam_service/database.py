@@ -1,4 +1,4 @@
-"""Async SQLAlchemy engine and session management for IAM control-plane DB."""
+"""IAM 控制面数据库的异步引擎与会话管理（RLS 监听器在此统一接线）。"""
 
 from __future__ import annotations
 
@@ -11,14 +11,20 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 from sqlalchemy.pool import StaticPool
+from tian_auth_sdk.rls import attach_pg_rls_listener, system_bypass_scope
 
 from iam_service.models.base import IAMBase
 
 
 class IAMDatabase:
-    """Encapsulates async engine and session factory for `ehs_iam_catalog_db`."""
+    """封装 `ehs_iam_catalog_db` 的异步引擎与会话工厂。
+
+    引擎统一挂 RLS 监听器：每个事务按已验证 ctx 写 GUC 锁定
+    本集团，鉴权开启且无 ctx 时拒绝开事务（系统路径显式 bypass）。
+    """
 
     def __init__(self, engine: AsyncEngine) -> None:
+        attach_pg_rls_listener(engine)
         self.engine = engine
         self.session_factory = async_sessionmaker(
             bind=engine,
@@ -41,9 +47,10 @@ class IAMDatabase:
         return cls(engine)
 
     async def init_schema(self) -> None:
-        """Create all IAM tables (useful for SQLite/in-memory tests and local dev)."""
-        async with self.engine.begin() as conn:
-            await conn.run_sync(IAMBase.metadata.create_all)
+        """建全部 IAM 表（SQLite/内存测试与本地开发用，DDL 走系统 bypass）。"""
+        with system_bypass_scope():
+            async with self.engine.begin() as conn:
+                await conn.run_sync(IAMBase.metadata.create_all)
 
     async def session(self) -> AsyncIterator[AsyncSession]:
         async with self.session_factory() as sess:

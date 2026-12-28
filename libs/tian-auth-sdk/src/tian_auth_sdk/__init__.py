@@ -31,6 +31,7 @@ from tian_auth_sdk.pep import (
 from tian_auth_sdk.rls import (
     attach_pg_rls_listener,
     is_system_bypass_active,
+    rls_guc_params,
     system_bypass_scope,
 )
 from tian_auth_sdk.scope_compiler import (
@@ -129,6 +130,7 @@ __all__ = [
     # rls
     "attach_pg_rls_listener",
     "is_system_bypass_active",
+    "rls_guc_params",
     "system_bypass_scope",
     # scope_compiler
     "apply_field_policy",

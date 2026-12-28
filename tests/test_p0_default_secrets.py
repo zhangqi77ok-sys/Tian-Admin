@@ -17,6 +17,7 @@ from fastapi import FastAPI
 from iam_service.config import IAMSettings
 from iam_service.main import create_app
 from sqlalchemy import select
+from tian_auth_sdk.rls import system_bypass_scope
 from tian_auth_sdk.service_auth import install_service_auth
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -154,12 +155,14 @@ async def test_bootstrap_admin_uses_operator_password_and_is_idempotent(
 
         # 之后即便显式跑演示种子，也不得再造一个已知口令的超级管理员
         await seed_demo_data(app)
-        async with app.state.db.session_factory() as session:
-            supers = list(
-                (
-                    await session.execute(select(User).where(User.is_super_admin.is_(True)))
-                ).scalars()
-            )
+        # 测试直连查库是系统路径，显式 bypass（RLS fail-closed）
+        with system_bypass_scope():
+            async with app.state.db.session_factory() as session:
+                supers = list(
+                    (
+                        await session.execute(select(User).where(User.is_super_admin.is_(True)))
+                    ).scalars()
+                )
         assert [u.username for u in supers] == ["rootadmin"]
     finally:
         await app.state.db.dispose()

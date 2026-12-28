@@ -7,9 +7,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from fastapi import Depends, HTTPException, Request
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
-from tian_auth_sdk.context import TenantContext, get_tenant_context, tenant_context_scope
+from tian_auth_sdk.context import TenantContext, tenant_context_scope
 from tian_auth_sdk.events import EventBus, InMemoryEventBus
 from tian_auth_sdk.pep import INTERNAL_CONTEXT_HEADER
 from tian_auth_sdk.service_auth import service_auth_required
@@ -130,27 +129,11 @@ async def get_session(
     request: Request,
     container: IAMContainer = Depends(get_container),
 ) -> AsyncIterator[AsyncSession]:
+    # RLS 的 GUC 由引擎监听器在事务开始时按已验证 ctx 统一注入
+    # （见 tian_auth_sdk.rls），此处不再手工 set_config，避免两处
+    # 口径漂移（旧代码把平台超管写成 allow_subtree_read 全表放行）。
     async with container.db.session_factory() as session:
         try:
-            ctx = get_tenant_context()
-            if ctx is not None and session.bind is not None and session.bind.dialect.name == "postgresql":
-                allow_sub = ctx.allow_subtree_read or is_platform_superadmin(ctx)
-                await session.execute(
-                    text(
-                        "SELECT "
-                        "set_config('app.system_bypass', 'false', true), "
-                        "set_config('app.current_tenant_id', :tid, true), "
-                        "set_config('app.current_root_tenant_id', :rtid, true), "
-                        "set_config('app.allow_subtree_read', :subtree, true), "
-                        "set_config('app.current_user_id', :uid, true)"
-                    ),
-                    {
-                        "tid": ctx.effective_tenant_id,
-                        "rtid": ctx.root_tenant_id,
-                        "subtree": "true" if allow_sub else "false",
-                        "uid": ctx.user_id,
-                    },
-                )
             yield session
             if (
                 request.method not in ("GET", "HEAD", "OPTIONS")

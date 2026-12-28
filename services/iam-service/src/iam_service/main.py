@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from tian_auth_sdk.events import EventBus, InMemoryEventBus
 from tian_auth_sdk.governance import install_service_governance
 from tian_auth_sdk.plugin_kit import BackendPlugin, BackendPluginRegistry
+from tian_auth_sdk.rls import system_bypass_scope
 from tian_auth_sdk.service_auth import assert_strong_secret, install_service_auth
 from tian_auth_sdk.telemetry import (
     SPAN_ID_HEADER,
@@ -191,8 +192,10 @@ def create_app(
         checks: dict[str, str] = {}
         ok = True
         try:
-            async with db.session_factory() as sess:
-                await sess.execute(_sa_text("SELECT 1"))
+            # 就绪探针是无 ctx 的系统检查，显式 bypass
+            with system_bypass_scope():
+                async with db.session_factory() as sess:
+                    await sess.execute(_sa_text("SELECT 1"))
             checks["postgres"] = "ok"
         except Exception as exc:
             checks["postgres"] = f"error: {exc}"

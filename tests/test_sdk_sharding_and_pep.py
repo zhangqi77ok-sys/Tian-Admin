@@ -277,8 +277,13 @@ async def test_shard_router_read_your_own_writes_sticky_routing() -> None:
         await router.dispose_all()
 
 
-async def test_rls_listener_enforces_tenant_context_and_supports_system_bypass() -> None:
-    """attach_pg_rls_listener blocks queries without TenantContext and allows context/bypass scopes."""
+async def test_rls_listener_enforces_tenant_context_and_supports_system_bypass(monkeypatch) -> None:
+    """鉴权开启时监听器拒绝无 TenantContext 的事务，ctx/bypass 作用域放行。
+
+    显式 SERVICE_AUTH_REQUIRED=false 的本地开发模式放行无 ctx，
+    与中间件 opt-out 口径一致（见 test_p0_rls_enforcement）。
+    """
+    monkeypatch.setenv("SERVICE_AUTH_REQUIRED", "true")
     engine = create_async_engine(
         "sqlite+aiosqlite:///:memory:",
         connect_args={"check_same_thread": False},

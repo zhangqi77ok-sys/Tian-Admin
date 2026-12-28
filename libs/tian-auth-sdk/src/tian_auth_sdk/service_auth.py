@@ -23,6 +23,7 @@ from fastapi.responses import JSONResponse
 from tian_auth_sdk.context import ActorType, TenantContext, tenant_context_scope
 from tian_auth_sdk.pep import INTERNAL_CONTEXT_HEADER
 from tian_auth_sdk.revocation import RevocationStore, get_revocation_store
+from tian_auth_sdk.rls import system_bypass_scope
 from tian_auth_sdk.token import (
     TokenConfig,
     TokenError,
@@ -182,7 +183,12 @@ def install_service_auth(
             or (prefix_tuple and path.startswith(prefix_tuple))
             or any(rx.match(path) for rx in compiled_regexes)
         ):
-            return await call_next(request)
+            # 豁免路径（登录/刷新/OIDC/签名文件下载等）无已验证 ctx
+            # 却必须查库，显式进入系统 bypass 作用域；身份与归属仍由
+            # 处理器自身校验（口令/刷新令牌/签名 URL），RLS 不再靠
+            # GUC 未设置时默认放行。
+            with system_bypass_scope():
+                return await call_next(request)
 
         must_enforce = enforce if enforce is not None else service_auth_required()
 
@@ -191,7 +197,9 @@ def install_service_auth(
             expected_key = os.getenv("IOT_INGEST_API_KEY", "").strip()
             provided_key = request.headers.get("X-IoT-Ingest-Key", "").strip()
             if expected_key and provided_key and provided_key == expected_key:
-                return await call_next(request)
+                # 机器接入密钥已验证的系统路径，无用户 ctx，显式 bypass
+                with system_bypass_scope():
+                    return await call_next(request)
 
         # 不再回退到公开开发密钥：未配置时为空串，伪造令牌必然验签失败；
         # 只有显式本地开发 opt-in 才使用开发默认值。

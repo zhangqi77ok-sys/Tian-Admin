@@ -18,6 +18,7 @@ from iam_service.main import create_app
 from iam_service.models.storage import StorageConfig, StoredFile
 from iam_service.seed import DEMO_PASSWORD, SUPER_ADMIN_PASSWORD, seed_demo_data
 from tian_auth_sdk.events import InMemoryEventBus
+from tian_auth_sdk.rls import system_bypass_scope
 
 JWT_SECRET = "p0-test-jwt-secret-32-bytes-minimum!!"
 INTERNAL_SECRET = "p0-test-internal-secret-32-bytes-min!"
@@ -46,35 +47,37 @@ async def seeded(monkeypatch, tmp_path):
     group_a = meta["tenants"]["group_a"]["id"]
     obj = tmp_path / "secret.txt"
     obj.write_bytes(b"group-a-secret")
-    async with app.state.db.session_factory() as session:
-        cfg = StorageConfig(
-            code="test-local",
-            name="测试本地存储",
-            provider_type="LOCAL",
-            base_prefix="uploads",
-            config_json={"local_root": str(tmp_path)},
-            is_default=False,
-            is_enabled=True,
-        )
-        session.add(cfg)
-        await session.flush()
-        rec = StoredFile(
-            tenant_id=group_a,
-            root_tenant_id=group_a,
-            storage_config_id=cfg.id,
-            provider_type="LOCAL",
-            bucket="",
-            object_key="secret.txt",
-            biz_type="GENERAL",
-            original_name="secret.txt",
-            content_type="text/plain",
-            size_bytes=14,
-            sha256="0" * 64,
-            uploaded_by=meta["users"]["officer_p1"]["id"],
-        )
-        session.add(rec)
-        await session.commit()
-        meta["file_id"] = rec.id
+    # 测试直连注入数据是系统路径，显式 bypass（RLS fail-closed）
+    with system_bypass_scope():
+        async with app.state.db.session_factory() as session:
+            cfg = StorageConfig(
+                code="test-local",
+                name="测试本地存储",
+                provider_type="LOCAL",
+                base_prefix="uploads",
+                config_json={"local_root": str(tmp_path)},
+                is_default=False,
+                is_enabled=True,
+            )
+            session.add(cfg)
+            await session.flush()
+            rec = StoredFile(
+                tenant_id=group_a,
+                root_tenant_id=group_a,
+                storage_config_id=cfg.id,
+                provider_type="LOCAL",
+                bucket="",
+                object_key="secret.txt",
+                biz_type="GENERAL",
+                original_name="secret.txt",
+                content_type="text/plain",
+                size_bytes=14,
+                sha256="0" * 64,
+                uploaded_by=meta["users"]["officer_p1"]["id"],
+            )
+            session.add(rec)
+            await session.commit()
+            meta["file_id"] = rec.id
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://iam.test") as client:
         yield client, meta

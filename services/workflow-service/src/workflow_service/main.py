@@ -13,7 +13,8 @@ from fastapi import FastAPI, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
-from tian_auth_sdk.context import ActorType
+from tian_auth_sdk.context import ActorType, TenantContext, get_tenant_context, tenant_context_scope
+from tian_auth_sdk.rls import attach_pg_rls_listener, system_bypass_scope
 from tian_auth_sdk.service_auth import (
     enforce_ctx_identity,
     install_service_auth,
@@ -82,6 +83,7 @@ def create_workflow_app(
         "postgresql+asyncpg://ehs@pgbouncer:6432/tian_workflow_db",
     )
     db_engine = engine or create_async_engine(url, pool_pre_ping=True)
+    attach_pg_rls_listener(db_engine)
     session_factory = async_sessionmaker(db_engine, expire_on_commit=False)
     event_broker: EventBroker = broker or build_event_broker()
     rebac_provider: RebacProvider = rebac or InMemoryRebacProvider()
@@ -154,6 +156,25 @@ def create_workflow_app(
         )
 
     async def _start_workflow_internal(req: WfStartRequest) -> dict[str, Any]:
+        # 事件触发时无中间件 ctx：按事件声明的租户绑定上下文，
+        # RLS 只放行该集团；HTTP 入口已有已验证 ctx 时不覆盖。
+        if get_tenant_context() is None:
+            root = req.root_tenant_id or req.tenant_id
+            ctx = TenantContext(
+                user_id=req.initiator_id,
+                actor_tenant_id=req.tenant_id,
+                effective_tenant_id=req.tenant_id,
+                root_tenant_id=root,
+                effective_tenant_path=f"/{root}/",
+                db_shard_key="default",
+                perm_version=1,
+                trace_id=uuid.uuid4().hex,
+            )
+            with tenant_context_scope(ctx):
+                return await _start_workflow_txn(req)
+        return await _start_workflow_txn(req)
+
+    async def _start_workflow_txn(req: WfStartRequest) -> dict[str, Any]:
         async with session_factory() as session:
             defn = (
                 await session.execute(
@@ -251,8 +272,10 @@ def create_workflow_app(
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         if auto_create_schema:
-            async with db_engine.begin() as conn:
-                await conn.run_sync(WorkflowBase.metadata.create_all)
+            # 建表是无 ctx 的系统路径，显式 bypass
+            with system_bypass_scope():
+                async with db_engine.begin() as conn:
+                    await conn.run_sync(WorkflowBase.metadata.create_all)
         if isinstance(event_broker, NatsJetStreamBroker):
             await event_broker.connect()
         try:
@@ -274,8 +297,10 @@ def create_workflow_app(
     app.state.rebac = rebac_provider
 
     async def _db_ready() -> bool:
-        async with db_engine.connect() as conn:
-            await conn.execute(select(1))
+        # 就绪探针是无 ctx 的系统检查，显式 bypass
+        with system_bypass_scope():
+            async with db_engine.connect() as conn:
+                await conn.execute(select(1))
         return True
 
     attach_kernel_probes(app, service_name="workflow-service", readiness_checks={"postgres": _db_ready})

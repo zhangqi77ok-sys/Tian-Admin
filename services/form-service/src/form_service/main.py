@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import asc, desc, func, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from tian_auth_sdk.context import ActorType, TenantContext
+from tian_auth_sdk.rls import attach_pg_rls_listener, system_bypass_scope
 from tian_auth_sdk.service_auth import enforce_ctx_identity, install_service_auth
 from tian_contracts.events import DomainEventEnvelope, EventSubjects
 from tian_contracts.forms import FormIndexMapping, FormRecordSubmittedPayload
@@ -130,6 +131,7 @@ def create_form_app(
         reg = DynamicEngineRegistry(default_engine=default_engine)
         storage_router = StorageTopologyRouter(reg)
 
+    attach_pg_rls_listener(default_engine)
     event_broker: EventBroker = broker or build_event_broker()
 
     async def _on_workflow_finished(envelope: DomainEventEnvelope) -> None:
@@ -154,8 +156,10 @@ def create_form_app(
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         if auto_create_schema:
-            async with default_engine.begin() as conn:
-                await conn.run_sync(FormBase.metadata.create_all)
+            # 建表是无 ctx 的系统路径，显式 bypass
+            with system_bypass_scope():
+                async with default_engine.begin() as conn:
+                    await conn.run_sync(FormBase.metadata.create_all)
         if isinstance(event_broker, NatsJetStreamBroker):
             await event_broker.connect()
         try:
@@ -177,8 +181,10 @@ def create_form_app(
     app.state.broker = event_broker
 
     async def _db_ready() -> bool:
-        async with default_engine.connect() as conn:
-            await conn.execute(select(1))
+        # 就绪探针是无 ctx 的系统检查，显式 bypass
+        with system_bypass_scope():
+            async with default_engine.connect() as conn:
+                await conn.execute(select(1))
         return True
 
     attach_kernel_probes(app, service_name="form-service", readiness_checks={"postgres": _db_ready})
