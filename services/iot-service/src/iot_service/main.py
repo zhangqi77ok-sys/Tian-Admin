@@ -1349,7 +1349,7 @@ async def get_summary(session: AsyncSession = Depends(get_session)) -> dict[str,
 def _is_iot_platform_admin(request: Request) -> bool:
     ctx = getattr(request.state, "tenant_context", None)
     if ctx is None:
-        return True  # 未开启 SERVICE_AUTH_REQUIRED 的单测模式放行
+        return True  # 仅显式 SERVICE_AUTH_REQUIRED=false 的开发/单测模式才会无 ctx
     return str(getattr(ctx, "effective_tenant_path", "")).strip("/") == "platform"
 
 

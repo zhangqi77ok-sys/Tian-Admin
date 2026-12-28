@@ -1,4 +1,9 @@
-"""Reusable zero-trust JWT / HMAC internal-context authentication middleware for Tian microservices."""
+"""Tian 微服务可复用的零信任 JWT / HMAC 内部上下文鉴权中间件。
+
+鉴权开关默认 fail-closed：SERVICE_AUTH_REQUIRED 未设置时视为开启，
+只有显式设为 false/0/no/off 才关闭（本地开发与存量测试的 opt-out）。
+漏配环境变量绝不能让全部端点匿名放行。
+"""
 
 from __future__ import annotations
 
@@ -21,6 +26,17 @@ from tian_auth_sdk.token import (
 )
 
 DEFAULT_EXEMPT_PATHS = frozenset({"/healthz", "/readyz", "/metrics", "/openapi.json", "/docs", "/redoc"})
+
+_AUTH_DISABLED_VALUES = frozenset({"0", "false", "no", "off"})
+
+
+def service_auth_required() -> bool:
+    """服务鉴权是否开启：默认开启（fail-closed），仅显式关闭值才放行。
+
+    全系统唯一判定入口，中间件与各服务内的守卫都应复用本函数，
+    避免多处各写一份默认值导致口径漂移。
+    """
+    return os.getenv("SERVICE_AUTH_REQUIRED", "true").strip().lower() not in _AUTH_DISABLED_VALUES
 
 
 def _build_ctx_from_claims(claims: dict) -> TenantContext:
@@ -52,7 +68,7 @@ def install_service_auth(
     enforce: bool | None = None,
     revocation_store: RevocationStore | None = None,
 ) -> None:
-    """Attach a zero-trust authentication & real-time revocation middleware to a FastAPI microservice."""
+    """给 FastAPI 微服务挂载零信任鉴权与实时吊销中间件。"""
     all_exempt_paths = DEFAULT_EXEMPT_PATHS | set(exempt_paths)
     prefix_tuple = tuple(exempt_prefixes)
     compiled_regexes = tuple(re.compile(p) for p in exempt_regexes)
@@ -72,11 +88,7 @@ def install_service_auth(
         ):
             return await call_next(request)
 
-        must_enforce = (
-            enforce
-            if enforce is not None
-            else os.getenv("SERVICE_AUTH_REQUIRED", "false").lower() in {"1", "true", "yes"}
-        )
+        must_enforce = enforce if enforce is not None else service_auth_required()
 
         # Machine-to-machine ingest key support (e.g. IoT HTTP edge gateways)
         if ingest_prefixes and path.startswith(ingest_prefixes):

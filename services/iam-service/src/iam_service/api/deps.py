@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import AsyncIterator, Callable, Coroutine
 from dataclasses import dataclass
 from typing import Any
@@ -13,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from tian_auth_sdk.context import TenantContext, get_tenant_context, tenant_context_scope
 from tian_auth_sdk.events import EventBus, InMemoryEventBus
 from tian_auth_sdk.pep import INTERNAL_CONTEXT_HEADER
+from tian_auth_sdk.service_auth import service_auth_required
 from tian_auth_sdk.telemetry import InMemoryTraceStore
 from tian_auth_sdk.token import verify_internal_context
 
@@ -223,27 +223,18 @@ def get_actor_id(
     return request.headers.get("X-Actor-Id", "system")
 
 
-def service_auth_required() -> bool:
-    """Mirror the service-auth middleware switch (compose sets it to true)."""
-    return os.getenv("SERVICE_AUTH_REQUIRED", "false").lower() in {"1", "true", "yes"}
-
-
 async def ensure_permission(
     container: IAMContainer,
     session: AsyncSession,
     ctx: TenantContext | None,
     *codes: str,
 ) -> None:
-    """Vertical-escalation guard for IAM administration endpoints.
+    """IAM 管理端点的垂直越权守卫。
 
-    - Platform super admin (signed ctx on the platform tenant) always passes.
-    - An authenticated actor must hold at least one of ``codes`` (or ``*``)
-      in the RBAC snapshot compiled for their effective tenant.
-    - No ctx: rejected when SERVICE_AUTH_REQUIRED=true (production/compose).
-      When auth is explicitly disabled (zero-Docker local dev / tests that
-      bootstrap data before any account exists) the call is allowed, matching
-      the middleware's fail-open dev mode; flipping that default to
-      fail-closed is tracked as the next P0 item.
+    - 平台超管（签名 ctx 在 platform 租户）直接放行。
+    - 已认证操作者须在当前生效租户的 RBAC 快照中持有 ``codes`` 之一（或 ``*``）。
+    - 无 ctx：鉴权开启时（默认 fail-closed）拒绝；仅当显式
+      SERVICE_AUTH_REQUIRED=false 的本地开发模式才放行，与中间件口径一致。
     """
     if ctx is None:
         if service_auth_required():
@@ -288,10 +279,9 @@ async def ensure_grantable_permissions(
     ctx: TenantContext | None,
     codes: list[str] | None,
 ) -> None:
-    """Delegated-admin ceiling: a non-platform actor may only put permission
-    codes they themselves hold into a role (otherwise role:manage alone is a
-    mint-any-permission escalation). Platform super admin and the explicit
-    auth-disabled dev mode are unrestricted, mirroring ensure_permission."""
+    """委托管理上限：非平台操作者只能把自己持有的权限码放进角色
+    （否则仅凭 role:manage 就能铸造任意权限）。平台超管与显式关闭
+    鉴权的开发模式不受限，与 ensure_permission 口径一致。"""
     if not codes or ctx is None or is_platform_superadmin(ctx):
         return
     try:
@@ -325,10 +315,10 @@ def ensure_same_root(
 
 
 def ensure_authenticated_or_dev(ctx: TenantContext | None) -> None:
-    """业务端点身份防线：生产模式（SERVICE_AUTH_REQUIRED=true）无签名 ctx 一律 401。
+    """业务端点身份防线：鉴权开启时（默认 fail-closed）无签名 ctx 一律 401。
 
-    显式关闭鉴权的本地开发模式保持兼容（与中间件 fail-open 一致），
-    该默认改 fail-closed 是路线图下一项 P0，此处不提前改变开发体验。
+    仅显式 SERVICE_AUTH_REQUIRED=false 的本地开发模式保持兼容，
+    与中间件口径一致。
     """
     if ctx is None and service_auth_required():
         raise HTTPException(status_code=401, detail="Authentication required.")

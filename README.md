@@ -101,7 +101,7 @@ npm install
 npm run dev
 ```
 
-本地开发模式下数据落在 `.dev_data/` 的 SQLite 文件中；IoT 服务不在 `dev_server.py` 内，需用 Compose 或单独启动。
+本地开发模式下数据落在 `.dev_data/` 的 SQLite 文件中；IoT 服务不在 `dev_server.py` 内，需用 Compose 或单独启动。服务鉴权默认开启（fail-closed），用演示账号登录后正常使用；确需免登录调试时显式设置 `SERVICE_AUTH_REQUIRED=false`（仅限本机）。
 
 ## 服务与端口
 
@@ -171,7 +171,7 @@ uv run python scripts/migrate_all.py --check
 >
 > - 设置 `AUTO_SEED_DEMO=false` 并删除/改密演示账号；
 > - 通过环境变量注入强随机 `JWT_SECRET`、`INTERNAL_AUTH_SECRET`、数据库与对象存储凭据，不要使用默认值；
-> - 保持 `SERVICE_AUTH_REQUIRED=true`（Compose 默认值），不要把数据库、缓存、消息队列端口直接暴露到公网。
+> - 服务鉴权默认开启（fail-closed，未设置 `SERVICE_AUTH_REQUIRED` 即要求登录），不要在共享/生产环境设为 `false`；也不要把数据库、缓存、消息队列端口直接暴露到公网。
 
 ## 文档
 
