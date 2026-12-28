@@ -13,7 +13,9 @@ import pytest
 from iam_service.config import IAMSettings
 from iam_service.main import create_app
 from iam_service.seed import DEMO_PASSWORD, SUPER_ADMIN_PASSWORD, seed_demo_data
+from tian_auth_sdk.context import ActorType, TenantContext
 from tian_auth_sdk.events import InMemoryEventBus
+from tian_auth_sdk.token import sign_internal_context
 
 JWT_SECRET = "p0-test-jwt-secret-32-bytes-minimum!!"
 INTERNAL_SECRET = "p0-test-internal-secret-32-bytes-min!"
@@ -89,11 +91,25 @@ async def test_trace_reads_require_monitor_permission_and_same_root(seeded) -> N
     group_b = meta["tenants"]["group_b"]["id"]
     admin = await _login(client, "admin", SUPER_ADMIN_PASSWORD)
 
-    # 注入一条集团 B 的追踪 span（内部上报端点）
+    # 注入一条集团 B 的追踪 span（服务间 SYSTEM 签名上报通道；
+    # 浏览器 Bearer 不得代他集团上报，见 test_p0_trace_ingest）
     trace_b = "p0tracegroupb0000000000000001"
+    system_ctx = TenantContext(
+        user_id="system",
+        actor_tenant_id="platform",
+        effective_tenant_id="platform",
+        root_tenant_id="platform",
+        effective_tenant_path="/platform/",
+        db_shard_key="shard_01",
+        perm_version=0,
+        trace_id=trace_b,
+        actor_type=ActorType.SYSTEM,
+    )
     r_ingest = await client.post(
         "/internal/v1/traces/spans",
-        headers=admin,
+        headers={
+            "X-Internal-Context": sign_internal_context(system_ctx, INTERNAL_SECRET)
+        },
         json={
             "trace_id": trace_b,
             "span_id": "span-b-1",

@@ -23,7 +23,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy import event
 from sqlalchemy.engine import Connection, Engine, ExceptionContext
 
-from tian_auth_sdk.context import TenantContext, get_tenant_context, set_trace_context_hook
+from tian_auth_sdk.context import (
+    ActorType,
+    TenantContext,
+    get_tenant_context,
+    set_trace_context_hook,
+)
+from tian_auth_sdk.token import sign_internal_context
 
 TRACEPARENT_HEADER = "traceparent"
 TRACE_ID_HEADER = "X-Trace-Id"
@@ -266,6 +272,14 @@ class InMemoryTraceStore:
             while len(self._traces) > self._max_traces:
                 self._traces.popitem(last=False)
 
+    def get_span(self, trace_id: str, span_id: str) -> SpanRecord | None:
+        """按 trace_id + span_id 查已有 span，供上报端做覆盖保护。"""
+        with self._lock:
+            for existing in self._traces.get(trace_id, []):
+                if existing.span_id == span_id:
+                    return existing
+        return None
+
     def ingest_batch(self, spans: Sequence[SpanRecord | Mapping[str, Any]]) -> int:
         """Validate and ingest a batch of SpanRecord objects or dicts."""
         count = 0
@@ -381,10 +395,14 @@ class HttpTraceExporter:
         max_queue_size: int = 4096,
         headers: Mapping[str, str] | None = None,
         trust_env: bool = False,
+        internal_context_secret: str | None = None,
     ) -> None:
         self._ingest_url = ingest_url
         self._timeout_seconds = timeout_seconds
         self._headers = dict(headers) if headers else {}
+        # 服务间上报凭据：逐批现签短过期 SYSTEM 上下文，
+        # 静态 headers 里放签名会过期、放密钥更不可取。
+        self._internal_context_secret = internal_context_secret
         self._opener = (
             urllib.request.build_opener()
             if trust_env
@@ -440,6 +458,21 @@ class HttpTraceExporter:
             separators=(",", ":"),
         ).encode("utf-8")
         req_headers = {"Content-Type": "application/json", **self._headers}
+        if self._internal_context_secret:
+            system_ctx = TenantContext(
+                user_id="system",
+                actor_tenant_id="platform",
+                effective_tenant_id="platform",
+                root_tenant_id="platform",
+                effective_tenant_path="/platform/",
+                db_shard_key="shard_01",
+                perm_version=0,
+                trace_id=batch[0].trace_id if batch else "",
+                actor_type=ActorType.SYSTEM,
+            )
+            req_headers["X-Internal-Context"] = sign_internal_context(
+                system_ctx, self._internal_context_secret
+            )
         req = urllib.request.Request(
             self._ingest_url,
             data=payload,
