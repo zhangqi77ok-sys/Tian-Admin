@@ -1,10 +1,11 @@
-"""JWT access tokens, HMAC-signed internal context headers, AES-GCM field encryption, and blind indexing."""
+"""JWT 访问令牌、带过期的 HMAC 签名内部上下文、AES-GCM 字段加密与盲索引。"""
 
 from __future__ import annotations
 
 import base64
 import hashlib
 import hmac
+import json
 import os
 import time
 import uuid
@@ -106,11 +107,29 @@ def verify_access_token(token: str, config: TokenConfig) -> dict[str, Any]:
     return dict(decoded)
 
 
-def sign_internal_context(ctx: TenantContext, secret: str) -> str:
-    """Serialize and HMAC-SHA256 sign a TenantContext for trusted service-to-service propagation."""
+# 内部上下文默认有效期：服务间逐请求现签，短过期即可；
+# 旧格式无 exp 永不过期，验签一律拒绝，避免浏览器等处泄漏的
+# 历史签名上下文被无限期重放。
+INTERNAL_CONTEXT_TTL_SECONDS = 300
+_INTERNAL_CONTEXT_CLOCK_SKEW_SECONDS = 60
+
+
+def sign_internal_context(
+    ctx: TenantContext,
+    secret: str,
+    *,
+    ttl_seconds: int = INTERNAL_CONTEXT_TTL_SECONDS,
+) -> str:
+    """把 TenantContext 装入带 iat/exp 的信封并 HMAC-SHA256 签名。
+
+    仅供可信服务间逐请求传播；不得下发浏览器。ttl_seconds 可为
+    负数以便测试过期路径，生产调用应使用默认短有效期。
+    """
     if not secret:
         raise ValueError("Signing secret must not be empty.")
-    payload_bytes = ctx.model_dump_json().encode("utf-8")
+    now = int(time.time())
+    envelope = {"ctx": ctx.model_dump(mode="json"), "iat": now, "exp": now + ttl_seconds}
+    payload_bytes = json.dumps(envelope, separators=(",", ":"), sort_keys=True).encode("utf-8")
     payload_b64 = _b64url_encode(payload_bytes)
     sig = hmac.new(secret.encode("utf-8"), payload_b64.encode("ascii"), hashlib.sha256).digest()
     sig_b64 = _b64url_encode(sig)
@@ -118,7 +137,10 @@ def sign_internal_context(ctx: TenantContext, secret: str) -> str:
 
 
 def verify_internal_context(header_val: str, secret: str) -> TenantContext:
-    """Verify an HMAC-SHA256 signed internal context header and return the TenantContext."""
+    """校验 HMAC 签名与 iat/exp，返回信封内的 TenantContext。
+
+    无 exp 的旧格式、已过期、iat 超前时钟偏差窗口的上下文一律拒绝。
+    """
     if not header_val or "." not in header_val:
         raise ContextSignatureError("Malformed internal context header.")
     if not secret:
@@ -144,10 +166,18 @@ def verify_internal_context(header_val: str, secret: str) -> TenantContext:
         raise ContextSignatureError("Internal context signature mismatch (possible tampering).")
 
     try:
-        raw_json = _b64url_decode(payload_b64).decode("utf-8")
-        return TenantContext.model_validate_json(raw_json)
+        envelope = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
+        iat = int(envelope["iat"])
+        exp = int(envelope["exp"])
+        ctx = TenantContext.model_validate(envelope["ctx"])
     except Exception as exc:
         raise ContextSignatureError(f"Invalid TenantContext payload: {exc}") from exc
+    now = int(time.time())
+    if exp <= now:
+        raise ContextSignatureError("Internal context has expired.")
+    if iat > now + _INTERNAL_CONTEXT_CLOCK_SKEW_SECONDS:
+        raise ContextSignatureError("Internal context issued in the future.")
+    return ctx
 
 
 def _derive_aes_key(key: bytes | str) -> bytes:

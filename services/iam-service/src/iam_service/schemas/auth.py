@@ -34,7 +34,8 @@ class TokenPairResponse(BaseModel):
     display_name: str = ""
     tenant_name: str = ""
     tenant_code: str = ""
-    signed_internal_context: str
+    # 注意：签名内部上下文只供服务间传播，绝不下发浏览器；
+    # 浏览器凭 access_token 调用各服务（中间件同样接受 Bearer）。
 
 
 class RefreshRequest(BaseModel):
@@ -124,4 +125,6 @@ class ApiKeyAuthResponse(BaseModel):
     actor_type: str
     scopes: list[str]
     access_token: str
+    # 机器对机器凭据交换：签名上下文短过期（默认 300 秒），
+    # 过期后凭 API Key 重新交换；浏览器登录响应不下发此字段。
     signed_internal_context: str

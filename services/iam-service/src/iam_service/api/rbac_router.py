@@ -8,7 +8,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from tian_auth_sdk.context import ActorType, TenantContext
 from tian_auth_sdk.contracts import CompiledAuthzSnapshot, DataScopeType
 from tian_auth_sdk.telemetry import get_current_trace_id
-from tian_auth_sdk.token import sign_internal_context
 
 from iam_service.api.deps import (
     IAMContainer,
@@ -44,9 +43,9 @@ router = APIRouter(prefix="/api/v1", tags=["rbac"])
 
 
 class MeSnapshotResponse(BaseModel):
+    # 只回快照与未签名的上下文信息供前端展示；签名内部上下文
+    # 只供服务间传播，不下发浏览器。
     snapshot: CompiledAuthzSnapshot
-    internal_context_token: str
-    signed_internal_context: str
     context: TenantContext
 
 
@@ -317,7 +316,7 @@ async def get_my_snapshot(
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> MeSnapshotResponse:
-    """Compile caller's snapshot and mint a zero-trust HMAC-signed X-Internal-Context header."""
+    """编译调用者本人的授权快照（不签发、不下发内部上下文）。"""
     effective_tid = target_tenant_id or ctx.effective_tenant_id
     snapshot = await container.rbac_compiler.compile_snapshot(
         session, ctx.user_id, effective_tid
@@ -362,10 +361,4 @@ async def get_my_snapshot(
             agent_tool_ceiling=ctx.agent_tool_ceiling,
         )
 
-    signed = sign_internal_context(effective_ctx, container.settings.internal_context_secret)
-    return MeSnapshotResponse(
-        snapshot=snapshot,
-        internal_context_token=signed,
-        signed_internal_context=signed,
-        context=effective_ctx,
-    )
+    return MeSnapshotResponse(snapshot=snapshot, context=effective_ctx)

@@ -5,7 +5,6 @@ const MAX_LOG_ENTRIES = 100;
 export interface ApiClientContext {
   accessToken: string | null;
   refreshToken: string | null;
-  signedInternalContext: string | null;
   userId: string | null;
   tenantId: string | null;
   rootTenantId: string | null;
@@ -16,14 +15,12 @@ export interface ApiRequestOptions {
   method?: string;
   body?: unknown;
   headers?: Record<string, string>;
-  /** Override auth mode: 'iam' uses Bearer token, 'hazard' uses X-Internal-Context */
+  /** 服务标识（仅用于请求日志分类）；浏览器统一用 Bearer JWT 鉴权 */
   service?: 'iam' | 'hazard';
   /** Suppress global error toast/banner for expected probes */
   silentError?: boolean;
   /** Optional custom span operation name */
   operationName?: string;
-  /** Optional explicit signed internal context override */
-  internalContextOverride?: string;
   /** Optional AbortSignal to cancel stale in-flight requests */
   signal?: AbortSignal;
   /** Skip automatic X-Tenant-Id injection (platform-wide IoT views). */
@@ -161,7 +158,6 @@ class CentralizedApiClient {
   private ctx: ApiClientContext = {
     accessToken: null,
     refreshToken: null,
-    signedInternalContext: null,
     userId: null,
     tenantId: null,
     rootTenantId: null,
@@ -266,7 +262,6 @@ class CentralizedApiClient {
         url,
         this.ctx.tenantId || '',
         this.ctx.userId || '',
-        options.internalContextOverride || '',
       ].join('|');
       const existing = this.inFlightGets.get(dedupeKey);
       if (existing) {
@@ -339,18 +334,13 @@ class CentralizedApiClient {
       headers.set('Content-Type', 'application/json');
     }
 
-    if (service === 'hazard-service') {
-      const ctxToken = options.internalContextOverride || this.ctx.signedInternalContext;
-      if (ctxToken && !headers.has('X-Internal-Context')) {
-        headers.set('X-Internal-Context', ctxToken);
-      }
-    } else {
-      if (this.ctx.accessToken && !headers.has('Authorization')) {
-        headers.set('Authorization', `Bearer ${this.ctx.accessToken}`);
-      }
-      if (this.ctx.userId && !headers.has('X-Actor-Id')) {
-        headers.set('X-Actor-Id', this.ctx.userId);
-      }
+    // 签名内部上下文只供服务间传播，浏览器不持有、不发送；
+    // 各服务中间件同样接受 Bearer JWT（含吊销检查）。
+    if (this.ctx.accessToken && !headers.has('Authorization')) {
+      headers.set('Authorization', `Bearer ${this.ctx.accessToken}`);
+    }
+    if (this.ctx.userId && !headers.has('X-Actor-Id')) {
+      headers.set('X-Actor-Id', this.ctx.userId);
     }
 
     const startTimeMs = Date.now();

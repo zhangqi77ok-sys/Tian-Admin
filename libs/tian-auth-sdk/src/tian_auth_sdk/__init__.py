@@ -74,6 +74,7 @@ from tian_auth_sdk.telemetry import (
     start_span,
 )
 from tian_auth_sdk.token import (
+    INTERNAL_CONTEXT_TTL_SECONDS,
     ContextSignatureError,
     InvalidTokenError,
     TokenConfig,
@@ -104,6 +105,7 @@ __all__ = [
     "RiskTier",
     "most_restrictive_visibility",
     # token
+    "INTERNAL_CONTEXT_TTL_SECONDS",
     "ContextSignatureError",
     "InvalidTokenError",
     "TokenConfig",

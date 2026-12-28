@@ -224,8 +224,6 @@ class AuthService:
             self.token_config,
             extra_claims={"mfa_verified": mfa_verified_at is not None},
         )
-        signed_ctx = sign_internal_context(ctx, self.settings.internal_context_secret)
-
         raw_refresh = generate_opaque_token("rt_")
         refresh_session = RefreshSession(
             user_id=user.id,
@@ -257,7 +255,6 @@ class AuthService:
             display_name=user.display_name,
             tenant_name=effective_tenant.name,
             tenant_code=effective_tenant.code,
-            signed_internal_context=signed_ctx,
         )
 
     def verify_bearer_token(self, token: str) -> TenantContext:

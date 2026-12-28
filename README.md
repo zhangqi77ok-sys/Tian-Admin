@@ -177,6 +177,7 @@ uv run python scripts/migrate_all.py --check
 > - `.env` 中的每个密钥都要换成互不相同的强随机值并妥善保管，不要提交进仓库；从旧版本升级时先按 `.env.example` 补齐必填变量（已有超级管理员不会被 bootstrap 重置口令）；
 > - 不要开启 `AUTO_SEED_DEMO`，不要设置 `TIAN_ALLOW_DEV_SECRETS=true`（仅本机开发）；历史环境若种过演示账号，须删除/改密；
 > - 服务鉴权默认开启（fail-closed，未设置 `SERVICE_AUTH_REQUIRED` 即要求登录），不要在共享/生产环境设为 `false`。
+> - 签名内部上下文（`X-Internal-Context`）只供服务间逐请求传播、默认 300 秒过期，不下发浏览器（浏览器凭 JWT 调用各服务）；`/internal/v1/*` 内部端点只接受签名上下文，升级后旧格式上下文一律失效。
 
 ## 文档
 

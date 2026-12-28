@@ -60,7 +60,6 @@ export interface TokenPairResponse {
   perm_version: number;
   mfa_verified: boolean;
   is_super_admin?: boolean;
-  signed_internal_context: string;
 }
 
 export interface AccessibleTenantOut {
@@ -103,8 +102,6 @@ export interface CompiledAuthzSnapshot {
 
 export interface MeSnapshotResponse {
   snapshot: CompiledAuthzSnapshot;
-  internal_context_token?: string;
-  signed_internal_context?: string;
   user?: UserOut;
 }
 

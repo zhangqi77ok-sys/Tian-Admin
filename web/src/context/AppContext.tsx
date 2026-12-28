@@ -57,7 +57,6 @@ interface AppContextValue {
   // Auth & Tenant Context
   session: TokenPairResponse | null;
   snapshot: CompiledAuthzSnapshot | null;
-  signedInternalContext: string | null;
   currentUser: UserOut | null;
   accessibleTenants: AccessibleTenantOut[];
   allTenants: TenantOut[];
@@ -150,7 +149,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [session, setSession] = useState<TokenPairResponse | null>(null);
   const [snapshot, setSnapshot] = useState<CompiledAuthzSnapshot | null>(null);
-  const [signedInternalContext, setSignedInternalContext] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<UserOut | null>(null);
   const [accessibleTenants, setAccessibleTenants] = useState<AccessibleTenantOut[]>([]);
   const [allTenants, setAllTenants] = useState<TenantOut[]>([]);
@@ -277,12 +275,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const syncClientContext = useCallback(
-    (tok: TokenPairResponse | null, overrideCtxToken?: string | null) => {
-      const ctxToken = overrideCtxToken ?? tok?.signed_internal_context ?? null;
+    (tok: TokenPairResponse | null) => {
       apiClient.setContext({
         accessToken: tok?.access_token ?? null,
         refreshToken: tok?.refresh_token ?? null,
-        signedInternalContext: ctxToken,
         userId: tok?.user_id ?? null,
         tenantId: tok?.effective_tenant_id ?? null,
         rootTenantId: tok?.root_tenant_id ?? null,
@@ -330,7 +326,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [refreshMenus, refreshTenants]);
 
   const refreshPendingHitlCount = useCallback(async () => {
-    if (!apiClient.getContext().signedInternalContext) {
+    if (!apiClient.getContext().accessToken) {
       setPendingHitlCount(0);
       return;
     }
@@ -379,15 +375,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (compiled && compiled.user_id) {
           setSnapshot(compiled);
         }
-        const signed =
-          body.internal_context_token ||
-          body.signed_internal_context ||
-          tok.signed_internal_context;
-        setSignedInternalContext(signed);
-        syncClientContext(tok, signed);
-      } else {
-        setSignedInternalContext(tok.signed_internal_context);
-        syncClientContext(tok, tok.signed_internal_context);
+        syncClientContext(tok);
       }
 
       if (userRes.status === 'fulfilled') setCurrentUser(userRes.value.data);
@@ -412,7 +400,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const tok = res.data;
         setSession(tok);
         setAuthExpiredMessage(null);
-        setSignedInternalContext(tok.signed_internal_context);
         try {
           sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ tok }));
         } catch {
@@ -440,7 +427,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const tok = res.data;
         setSession(tok);
         setAuthExpiredMessage(null);
-        setSignedInternalContext(tok.signed_internal_context);
         try {
           sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ tok }));
         } catch {
@@ -467,7 +453,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const logout = useCallback(() => {
     setSession(null);
     setSnapshot(null);
-    setSignedInternalContext(null);
     setCurrentUser(null);
     setAccessibleTenants([]);
     setAuthorizedMenus([]);
@@ -499,7 +484,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           );
           const tok = res.data;
           setSession(tok);
-          setSignedInternalContext(tok.signed_internal_context);
           syncClientContext(tok);
           try {
             sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ tok }));
@@ -550,7 +534,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (parsed.tok?.access_token) {
             if (!cancelled) {
               setSession(parsed.tok);
-              setSignedInternalContext(parsed.tok.signed_internal_context);
             }
             await fetchSnapshotAndProfile(parsed.tok);
           }
@@ -590,7 +573,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       updateThemeSettings,
       session,
       snapshot,
-      signedInternalContext,
       currentUser,
       accessibleTenants,
       allTenants,
@@ -632,7 +614,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       updateThemeSettings,
       session,
       snapshot,
-      signedInternalContext,
       currentUser,
       accessibleTenants,
       allTenants,
