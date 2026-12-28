@@ -1,4 +1,4 @@
-"""Dynamic Form Management REST API (Formily JSON Schema definitions & validated records)."""
+"""动态表单管理接口：定义写端点须持有 sys:form:* 权限并锁定本集团，单据端点另行治理。"""
 
 from __future__ import annotations
 
@@ -10,8 +10,15 @@ from jsonschema import Draft202012Validator
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from tian_auth_sdk.context import TenantContext
 
-from iam_service.api.deps import IAMContainer, get_container, get_session
+from iam_service.api.deps import (
+    IAMContainer,
+    ensure_same_root,
+    get_container,
+    get_session,
+    require_permission,
+)
 from iam_service.exceptions import ConflictError, IAMError, NotFoundError
 from iam_service.models.form import FormDefinition, FormRecord
 from iam_service.models.tenant import Tenant
@@ -171,12 +178,16 @@ async def list_form_definitions(
 @router.post("/definitions", response_model=FormDefOut, status_code=status.HTTP_201_CREATED)
 async def create_form_definition(
     payload: FormDefCreate,
+    ctx: TenantContext | None = Depends(
+        require_permission("sys:form:create", "sys:form:manage")
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> FormDefOut:
     tenant = await session.get(Tenant, payload.tenant_id)
     if tenant is None:
         raise NotFoundError("租户不存在")
+    ensure_same_root(ctx, tenant.root_tenant_id)
 
     max_ver = (
         await session.execute(
@@ -204,7 +215,7 @@ async def create_form_definition(
         session,
         tenant_id=tenant.id,
         root_tenant_id=tenant.root_tenant_id,
-        actor_id="system",
+        actor_id=ctx.user_id if ctx is not None else "system",
         action="FORM_DEF_CREATE",
         resource_type="FORM_DEFINITION",
         resource_id=form_def.id,
@@ -221,12 +232,16 @@ async def create_form_definition(
 async def update_form_definition(
     def_id: str,
     payload: FormDefUpdate,
+    ctx: TenantContext | None = Depends(
+        require_permission("sys:form:create", "sys:form:update", "sys:form:manage")
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> FormDefOut:
     form_def = await session.get(FormDefinition, def_id)
     if form_def is None:
         raise NotFoundError("表单定义不存在")
+    ensure_same_root(ctx, form_def.root_tenant_id)
     if payload.title is not None:
         form_def.title = payload.title
     if payload.category is not None:
@@ -241,7 +256,7 @@ async def update_form_definition(
         session,
         tenant_id=form_def.tenant_id,
         root_tenant_id=form_def.root_tenant_id,
-        actor_id="system",
+        actor_id=ctx.user_id if ctx is not None else "system",
         action="FORM_DEF_UPDATE",
         resource_type="FORM_DEFINITION",
         resource_id=form_def.id,
@@ -257,12 +272,16 @@ async def update_form_definition(
 @router.post("/definitions/{def_id}/publish", response_model=FormDefOut)
 async def publish_form_definition(
     def_id: str,
+    ctx: TenantContext | None = Depends(
+        require_permission("sys:form:publish", "sys:form:manage")
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> FormDefOut:
     form_def = await session.get(FormDefinition, def_id)
     if form_def is None:
         raise NotFoundError("表单定义不存在")
+    ensure_same_root(ctx, form_def.root_tenant_id)
     # Deprecate older published versions of same (tenant_id, form_key)
     others = list(
         (
@@ -287,7 +306,7 @@ async def publish_form_definition(
         session,
         tenant_id=form_def.tenant_id,
         root_tenant_id=form_def.root_tenant_id,
-        actor_id="system",
+        actor_id=ctx.user_id if ctx is not None else "system",
         action="FORM_DEF_PUBLISH",
         resource_type="FORM_DEFINITION",
         resource_id=form_def.id,
@@ -303,11 +322,15 @@ async def publish_form_definition(
 @router.delete("/definitions/{def_id}")
 async def delete_form_definition(
     def_id: str,
+    ctx: TenantContext | None = Depends(
+        require_permission("sys:form:delete", "sys:form:publish", "sys:form:manage")
+    ),
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
     form_def = await session.get(FormDefinition, def_id)
     if form_def is None:
         raise NotFoundError("表单定义不存在")
+    ensure_same_root(ctx, form_def.root_tenant_id)
     rec_cnt = (
         await session.execute(
             select(func.count()).select_from(FormRecord).where(FormRecord.form_def_id == def_id)

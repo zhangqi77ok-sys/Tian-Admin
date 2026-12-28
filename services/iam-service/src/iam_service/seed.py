@@ -914,11 +914,17 @@ async def _seed_lowcode_menus_and_templates(
     btn_specs = {
         m_forms.id: [
             ("新增表单", "sys:form:create"),
+            ("编辑表单", "sys:form:update"),
+            ("删除表单", "sys:form:delete"),
+            ("表单管理", "sys:form:manage"),
             ("发布表单", "sys:form:publish"),
             ("填写提交", "sys:form:submit"),
         ],
         m_wf.id: [
             ("新增流程", "sys:wf:create"),
+            ("编辑流程", "sys:wf:update"),
+            ("删除流程", "sys:wf:delete"),
+            ("流程管理", "sys:wf:manage"),
             ("发布流程", "sys:wf:publish"),
             ("发起实例", "sys:wf:start"),
         ],

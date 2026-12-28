@@ -1,4 +1,4 @@
-"""Workflow Engine Management REST API (React Flow DAG definitions, version-frozen instances, tasks)."""
+"""流程引擎管理接口：定义写端点须持有 sys:wf:* 权限并锁定本集团，实例/任务端点另行治理。"""
 
 from __future__ import annotations
 
@@ -9,8 +9,15 @@ from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from tian_auth_sdk.context import TenantContext
 
-from iam_service.api.deps import IAMContainer, get_container, get_session
+from iam_service.api.deps import (
+    IAMContainer,
+    ensure_same_root,
+    get_container,
+    get_session,
+    require_permission,
+)
 from iam_service.exceptions import ConflictError, IAMError, NotFoundError
 from iam_service.models.base import new_id
 from iam_service.models.form import FormRecord
@@ -429,12 +436,16 @@ async def list_wf_definitions(
 @router.post("/definitions", response_model=WfDefOut, status_code=status.HTTP_201_CREATED)
 async def create_wf_definition(
     payload: WfDefCreate,
+    ctx: TenantContext | None = Depends(
+        require_permission("sys:wf:create", "sys:wf:manage")
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> WfDefOut:
     tenant = await session.get(Tenant, payload.tenant_id)
     if tenant is None:
         raise NotFoundError("租户不存在")
+    ensure_same_root(ctx, tenant.root_tenant_id)
     max_ver = (
         await session.execute(
             select(func.coalesce(func.max(WfDefinition.version), 0)).where(
@@ -460,7 +471,7 @@ async def create_wf_definition(
         session,
         tenant_id=tenant.id,
         root_tenant_id=tenant.root_tenant_id,
-        actor_id="system",
+        actor_id=ctx.user_id if ctx is not None else "system",
         action="WF_DEF_CREATE",
         resource_type="WF_DEFINITION",
         resource_id=wf_def.id,
@@ -473,11 +484,15 @@ async def create_wf_definition(
 async def update_wf_definition(
     def_id: str,
     payload: WfDefUpdate,
+    ctx: TenantContext | None = Depends(
+        require_permission("sys:wf:create", "sys:wf:update", "sys:wf:manage")
+    ),
     session: AsyncSession = Depends(get_session),
 ) -> WfDefOut:
     wf_def = await session.get(WfDefinition, def_id)
     if wf_def is None:
         raise NotFoundError("流程定义不存在")
+    ensure_same_root(ctx, wf_def.root_tenant_id)
     if payload.name is not None:
         wf_def.name = payload.name
     if payload.description is not None:
@@ -494,12 +509,16 @@ async def update_wf_definition(
 @router.post("/definitions/{def_id}/publish", response_model=WfDefOut)
 async def publish_wf_definition(
     def_id: str,
+    ctx: TenantContext | None = Depends(
+        require_permission("sys:wf:publish", "sys:wf:manage")
+    ),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
 ) -> WfDefOut:
     wf_def = await session.get(WfDefinition, def_id)
     if wf_def is None:
         raise NotFoundError("流程定义不存在")
+    ensure_same_root(ctx, wf_def.root_tenant_id)
     others = list(
         (
             await session.execute(
@@ -523,7 +542,7 @@ async def publish_wf_definition(
         session,
         tenant_id=wf_def.tenant_id,
         root_tenant_id=wf_def.root_tenant_id,
-        actor_id="system",
+        actor_id=ctx.user_id if ctx is not None else "system",
         action="WF_DEF_PUBLISH",
         resource_type="WF_DEFINITION",
         resource_id=wf_def.id,
@@ -535,11 +554,15 @@ async def publish_wf_definition(
 @router.delete("/definitions/{def_id}")
 async def delete_wf_definition(
     def_id: str,
+    ctx: TenantContext | None = Depends(
+        require_permission("sys:wf:delete", "sys:wf:publish", "sys:wf:manage")
+    ),
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
     wf_def = await session.get(WfDefinition, def_id)
     if wf_def is None:
         raise NotFoundError("流程定义不存在")
+    ensure_same_root(ctx, wf_def.root_tenant_id)
     cnt = (
         await session.execute(
             select(func.count()).select_from(WfInstance).where(WfInstance.wf_def_id == def_id)
