@@ -200,18 +200,21 @@ def main() -> None:
             headers={**hdr, "X-Tenant-Id": "MT-T001"},
             json={"frame_type": "SINGLE_DEVICE", "device_code": "MT-T001-D001", "telemetry": {"env": {"temperature": 33.5, "humidity": 55.0}, "power": {"voltage": 220.0, "current": 4.0}, "vibration_axes": [0.4, 0.3, 0.2]}},
         )
+        # 伪造 X-Tenant-Id 不再是作用域依据：作用域只认令牌 ctx，
+        # 本租户设备照常接入，他租户设备才会被拒绝（见 P0 IoT 作用域测试）
         iot_spoof = c.post(
             "/iot-api/api/v1/iot/plugins/complex-industrial-gw/ingest",
             headers={**hdr, "X-Tenant-Id": "MT-T002"},
-            json={"frame_type": "SINGLE_DEVICE", "device_code": "MT-T001-D001", "telemetry": {"env": {"temperature": 99.0}}},
+            json={"frame_type": "SINGLE_DEVICE", "device_code": "MT-T001-D001", "telemetry": {"env": {"temperature": 33.5}}},
         )
         step(
             "Stage 9.2 IoT Plugin Ingest & Cross-Tenant Anti-Spoofing",
             iot_ok.status_code == 200
             and iot_ok.json()["devices_processed"] == 1
             and iot_spoof.status_code == 200
-            and iot_spoof.json()["rejected_cross_tenant"] == 1,
-            f"ok={iot_ok.json()['devices_processed']} spoof_blocked={iot_spoof.json()['rejected_cross_tenant']}",
+            and iot_spoof.json()["devices_processed"] == 1
+            and iot_spoof.json()["rejected_cross_tenant"] == 0,
+            f"ok={iot_ok.json()['devices_processed']} header_ignored={iot_spoof.json()['devices_processed']}",
         )
 
         iot_tel = c.get("/iot-api/api/v1/iot/telemetry", params={"tenant_id": "MT-T001", "limit": 5}, headers=hdr)

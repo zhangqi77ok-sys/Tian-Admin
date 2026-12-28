@@ -178,6 +178,7 @@ uv run python scripts/migrate_all.py --check
 > - 不要开启 `AUTO_SEED_DEMO`，不要设置 `TIAN_ALLOW_DEV_SECRETS=true`（仅本机开发）；历史环境若种过演示账号，须删除/改密；
 > - 服务鉴权默认开启（fail-closed，未设置 `SERVICE_AUTH_REQUIRED` 即要求登录），不要在共享/生产环境设为 `false`。
 > - 签名内部上下文（`X-Internal-Context`）只供服务间逐请求传播、默认 300 秒过期，不下发浏览器（浏览器凭 JWT 调用各服务）；`/internal/v1/*` 内部端点只接受签名上下文（span 上报例外：浏览器凭 JWT 上报前端 span 时身份字段以已验证上下文为准、强制标为 `frontend`，不得冒充他集团或服务端 span；服务间上报用签名 SYSTEM 上下文），升级后旧格式上下文一律失效。
+> - IoT 设备/遥测/插件实例的租户作用域只认已验证上下文（JWT/签名内部上下文），`X-Tenant-Id` 请求头不作为依据，伪造或省略都不能跨租户读写；产品物模型、协议插件、MQTT 测试发布与在场清扫是全局运维面，仅平台超管可写。机器网关经插件接入端点上报时用 `X-IoT-Ingest-Key` 机器接入密钥（系统路径），登录用户接入只能写本租户设备。
 > - PostgreSQL 行级安全（RLS）覆盖全部 IAM 表并启用 `FORCE`、策略 fail-closed：带 `root_tenant_id` 的表按集团锁定，无 root 列的关联表（用户-角色/角色-权限/角色-菜单/租户-菜单/用户-岗位/数据范围）用父表 `EXISTS` 锁定全部父表同集团，全局表（菜单/权限目录/存储配置/字典）读须有已验证上下文、平台专属表写只认 bypass（字典写权限可授予集团管理员，仍由应用层权限码把关）；GUC 未设置不放行，子树读不跨集团，只有平台超管/SYSTEM/显式系统路径（登录、迁移、种子）才 bypass。超级用户连接会绕过 RLS，因此 Compose 中应用服务一律以迁移器自动开通的非超级用户、无 `BYPASSRLS` 应用角色 `APP_DB_USER`（默认 `tian_app`，只给 DML 与序列权限）连库，只有 db-migrator 以属主 `POSTGRES_USER` 直连 PostgreSQL 做迁移、bootstrap 与角色开通；PgBouncer 只持有 `auth_query` 查询角色口令，经 `pgbouncer_get_auth` 查询应用角色口令哈希，属主不能借连接池登录。三个数据库口令（属主/应用/查询角色）必须互不相同，缺失或相同迁移器会拒绝启动。
 
 ## 文档

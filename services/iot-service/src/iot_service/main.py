@@ -18,7 +18,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy import desc, func, insert, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from tian_auth_sdk.governance import install_service_governance
-from tian_auth_sdk.service_auth import install_service_auth
+from tian_auth_sdk.context import ActorType
+from tian_auth_sdk.service_auth import (
+    enforce_ctx_identity,
+    install_service_auth,
+    service_auth_required,
+)
 from sqlalchemy.orm.attributes import flag_modified
 
 from iot_service.models import (
@@ -102,7 +107,9 @@ class _IoTMetadataCache:
                     .all()
                 )
                 pr_rows = (await sess.execute(select(IoTProduct))).scalars().all()
-            self.plugins = {p.plugin_code: (p.package_path, p.entry_point) for p in p_rows if p.package_path}
+            self.plugins = {
+                p.plugin_code: (p.package_path, p.entry_point) for p in p_rows if p.entry_point
+            }
             self.products = {p.id: (p.tsl_schema or {}) for p in pr_rows}
             self._catalog_expires_at = time.monotonic() + self.catalog_ttl
 
@@ -733,11 +740,16 @@ def _translate_param_items(
 
 
 async def _load_scoped_device(device_id: str, request: Request, session: AsyncSession) -> IoTDevice:
+    """按已验证 ctx 的租户作用域加载设备，跨租户一律按不存在处理。
+
+    X-Tenant-Id 是调用方可任意伪造的请求头，绝不作为作用域依据：
+    此前不带或伪造该头即可跨租户读设备、调用服务、看事件。
+    """
     dev = await session.get(IoTDevice, device_id)
     if dev is None:
         raise HTTPException(status_code=404, detail="设备不存在")
-    scoped_tid = request.headers.get("X-Tenant-Id") or None
-    if scoped_tid and dev.tenant_id and dev.tenant_id != scoped_tid:
+    scoped_tid = _resolve_iot_tenant_scope(request, None)
+    if scoped_tid and dev.tenant_id != scoped_tid:
         raise HTTPException(status_code=404, detail="设备不存在")
     return dev
 
@@ -1237,7 +1249,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(title="Tian-Admin IoT Microservice", version="0.3.0", lifespan=lifespan)
 install_service_governance(app, service_name="iot-service")
-install_service_auth(app, ingest_key_prefixes=("/api/v1/iot/ingest/",))
+install_service_auth(
+    app,
+    ingest_key_prefixes=("/api/v1/iot/ingest/",),
+    # 插件接入是机器网关路径：接入密钥验证通过即系统路径，
+    # 无需也不应要求网关持有用户 JWT。
+    ingest_key_regexes=(r"^/api/v1/iot/plugins/[^/]+/ingest$",),
+)
 
 
 @app.get("/healthz")
@@ -1285,7 +1303,9 @@ class MqttTestPayload(BaseModel):
 
 
 @app.post("/api/v1/iot/mqtt/test-publish")
-async def mqtt_test_publish(body: MqttTestPayload) -> dict[str, Any]:
+async def mqtt_test_publish(body: MqttTestPayload, request: Request) -> dict[str, Any]:
+    # 向任意 device_code 主题发报文是全局运维面，仅平台超管/SYSTEM
+    _require_iot_platform_admin(request)
     import asyncio
 
     host = os.getenv("MQTT_HOST", "mosquitto")
@@ -1296,45 +1316,58 @@ async def mqtt_test_publish(body: MqttTestPayload) -> dict[str, Any]:
 
 
 @app.post("/api/v1/iot/presence/sweep")
-async def sweep_presence(session: AsyncSession = Depends(get_session)) -> dict[str, int]:
+async def sweep_presence(
+    request: Request, session: AsyncSession = Depends(get_session)
+) -> dict[str, int]:
+    # 清扫全部租户设备在场状态是全局运维面，仅平台超管/SYSTEM
+    _require_iot_platform_admin(request)
     return await sweep_device_presence(session)
 
 
-_SUMMARY_CACHE: tuple[float, dict[str, int]] | None = None
+# 汇总缓存按租户作用域分键：全平台一份缓存会把他租户计数串给本租户
+_SUMMARY_CACHE: dict[str | None, tuple[float, dict[str, int]]] = {}
 _TELEMETRY_TOTAL_CACHE: tuple[float, int] | None = None
 
 
 def _invalidate_iot_count_caches() -> None:
-    global _SUMMARY_CACHE, _TELEMETRY_TOTAL_CACHE
-    _SUMMARY_CACHE = None
+    global _TELEMETRY_TOTAL_CACHE
+    _SUMMARY_CACHE.clear()
     _TELEMETRY_TOTAL_CACHE = None
 
 
 @app.get("/api/v1/iot/summary")
-async def get_summary(session: AsyncSession = Depends(get_session)) -> dict[str, int]:
-    global _SUMMARY_CACHE
+async def get_summary(
+    request: Request, session: AsyncSession = Depends(get_session)
+) -> dict[str, int]:
+    """设备与遥测计数按 ctx 租户作用域统计，插件/产品为全局目录计数。"""
+    scope_tid = _resolve_iot_tenant_scope(request, None)
     now_mono = time.monotonic()
-    if _SUMMARY_CACHE is not None and now_mono < _SUMMARY_CACHE[0]:
-        return _SUMMARY_CACHE[1]
+    cached = _SUMMARY_CACHE.get(scope_tid)
+    if cached is not None and now_mono < cached[0]:
+        return cached[1]
 
-    dev_row = (
-        await session.execute(
-            select(
-                func.count(IoTDevice.id),
-                func.count(IoTDevice.id).filter(IoTDevice.online_status == "ONLINE"),
-                func.count(IoTDevice.id).filter(
-                    IoTDevice.online_status.in_(("OFFLINE", "GATEWAY_OFFLINE"))
-                ),
-                func.count(IoTDevice.id).filter(IoTDevice.alarm_active.is_(True)),
-            )
-        )
-    ).one()
-    alarms = int(
-        (
-            await session.execute(select(func.count(IoTTelemetry.id)).where(IoTTelemetry.is_alarm.is_(True)))
-        ).scalar_one()
+    dev_stmt = select(
+        func.count(IoTDevice.id),
+        func.count(IoTDevice.id).filter(IoTDevice.online_status == "ONLINE"),
+        func.count(IoTDevice.id).filter(
+            IoTDevice.online_status.in_(("OFFLINE", "GATEWAY_OFFLINE"))
+        ),
+        func.count(IoTDevice.id).filter(IoTDevice.alarm_active.is_(True)),
     )
-    tele = int((await session.execute(select(func.count(IoTTelemetry.id)))).scalar_one())
+    tele_stmt = select(func.count(IoTTelemetry.id))
+    alarm_stmt = tele_stmt.where(IoTTelemetry.is_alarm.is_(True))
+    if scope_tid:
+        dev_stmt = dev_stmt.where(IoTDevice.tenant_id == scope_tid)
+        # 遥测本身无租户列，经设备表限定本租户
+        tele_stmt = tele_stmt.join(IoTDevice, IoTDevice.id == IoTTelemetry.device_id).where(
+            IoTDevice.tenant_id == scope_tid
+        )
+        alarm_stmt = alarm_stmt.join(IoTDevice, IoTDevice.id == IoTTelemetry.device_id).where(
+            IoTDevice.tenant_id == scope_tid
+        )
+    dev_row = (await session.execute(dev_stmt)).one()
+    alarms = int((await session.execute(alarm_stmt)).scalar_one())
+    tele = int((await session.execute(tele_stmt)).scalar_one())
     plugins = int((await session.execute(select(func.count(IoTPlugin.id)))).scalar_one())
     products = int((await session.execute(select(func.count(IoTProduct.id)))).scalar_one())
     result = {
@@ -1347,29 +1380,60 @@ async def get_summary(session: AsyncSession = Depends(get_session)) -> dict[str,
         "plugin_count": plugins,
         "product_count": products,
     }
-    _SUMMARY_CACHE = (now_mono + 3.0, result)
+    _SUMMARY_CACHE[scope_tid] = (now_mono + 3.0, result)
     return result
 
 
 # ---------- Protocol Plugins ----------
 def _is_iot_platform_admin(request: Request) -> bool:
+    """平台超管或 SYSTEM 系统上下文才算全局运维面。
+
+    无 ctx 时只有显式关闭鉴权的本地开发才放行；鉴权开启却无 ctx
+    说明中间件被绕过，必须 fail-closed，不能再默认当平台超管。
+    """
     ctx = getattr(request.state, "tenant_context", None)
     if ctx is None:
-        return True  # 仅显式 SERVICE_AUTH_REQUIRED=false 的开发/单测模式才会无 ctx
+        return not service_auth_required()
+    if getattr(ctx, "actor_type", None) == ActorType.SYSTEM:
+        return True
     return str(getattr(ctx, "effective_tenant_path", "")).strip("/") == "platform"
 
 
 def _require_iot_platform_admin(request: Request) -> None:
-    """垂直越权防线：协议插件包管理属于平台级运维操作，仅平台超管可访问。"""
+    """垂直越权防线：全局运维面（插件包/物模型/测试发布/清扫）仅平台超管。"""
     if not _is_iot_platform_admin(request):
-        raise HTTPException(status_code=403, detail="仅平台超级管理员可管理 IoT 协议插件")
+        raise HTTPException(status_code=403, detail="仅平台超级管理员可执行该 IoT 全局运维操作")
 
 
 def _resolve_iot_tenant_scope(request: Request, explicit_tenant_id: str | None) -> str | None:
-    """水平越权防线：非平台超管禁止伪造 X-Tenant-Id 或 tenant_id 查他司设备/遥测。"""
+    """水平越权防线：租户作用域只认已验证 ctx，绝不信任 X-Tenant-Id。
+
+    非平台调用方的作用域恒为 ctx 的 effective_tenant_id，请求声称的
+    tenant_id 与请求头一律忽略；平台超管/SYSTEM/机器接入密钥可指定
+    任意租户（不指定即全平台）；无 ctx 且鉴权开启直接 401，
+    显式关闭鉴权的本地开发才回退请求声称值（存量测试口径）。
+    """
     ctx = getattr(request.state, "tenant_context", None)
-    if ctx is None or str(getattr(ctx, "effective_tenant_path", "")).strip("/") == "platform":
+    if ctx is None:
+        if getattr(request.state, "ingest_key_authenticated", False):
+            return explicit_tenant_id
+        if service_auth_required():
+            raise HTTPException(status_code=401, detail="缺少已验证的租户上下文，拒绝执行。")
         return explicit_tenant_id or request.headers.get("X-Tenant-Id") or None
+    if _is_iot_platform_admin(request):
+        return explicit_tenant_id
+    return ctx.effective_tenant_id
+
+
+def _bind_iot_tenant(request: Request, claimed_tenant_id: str | None) -> str | None:
+    """创建租户归属资源时绑定租户：非平台声称他租户一律 403 并以 ctx 覆盖。"""
+    if _is_iot_platform_admin(request):
+        # 平台超管/SYSTEM 可为任意租户创建；无 ctx 的本地开发同理回退声称值
+        if getattr(request.state, "tenant_context", None) is None:
+            return claimed_tenant_id or request.headers.get("X-Tenant-Id") or None
+        return claimed_tenant_id
+    ctx = enforce_ctx_identity(request, tenant_id=claimed_tenant_id)
+    assert ctx is not None  # 鉴权开启无 ctx 已在 enforce 内 401
     return ctx.effective_tenant_id
 
 
@@ -1471,8 +1535,10 @@ async def upload_plugin(
 @app.post("/api/v1/iot/plugins/{plugin_id}/toggle", response_model=PluginOut)
 async def toggle_plugin(
     plugin_id: str,
+    request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> PluginOut:
+    _require_iot_platform_admin(request)
     p = await session.get(IoTPlugin, plugin_id)
     if p is None:
         raise HTTPException(status_code=404, detail="插件不存在")
@@ -1485,8 +1551,10 @@ async def toggle_plugin(
 @app.delete("/api/v1/iot/plugins/{plugin_id}")
 async def delete_plugin(
     plugin_id: str,
+    request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
+    _require_iot_platform_admin(request)
     p = await session.get(IoTPlugin, plugin_id)
     if p is None:
         raise HTTPException(status_code=404, detail="插件不存在")
@@ -1498,26 +1566,24 @@ async def delete_plugin(
 # ---------- Plugin Instances ----------
 @app.get("/api/v1/iot/plugin-instances", response_model=PageOut[PluginInstanceOut])
 async def list_plugin_instances(
+    request: Request,
     page: int | None = Query(default=None, ge=1),
     page_size: int | None = Query(default=None, ge=1, le=100),
     limit: int | None = Query(default=None, ge=1, le=100),
     offset: int | None = Query(default=None, ge=0),
     session: AsyncSession = Depends(get_session),
 ) -> PageOut[PluginInstanceOut]:
+    scope_tid = _resolve_iot_tenant_scope(request, None)
     current, size, start = _resolve_page(page, page_size, limit, offset)
-    total = int((await session.execute(select(func.count(IoTPluginInstance.id)))).scalar_one())
-    rows = list(
-        (
-            await session.execute(
-                select(IoTPluginInstance)
-                .order_by(desc(IoTPluginInstance.created_at), desc(IoTPluginInstance.id))
-                .limit(size)
-                .offset(start)
-            )
-        )
-        .scalars()
-        .all()
+    count_stmt = select(func.count(IoTPluginInstance.id))
+    list_stmt = select(IoTPluginInstance).order_by(
+        desc(IoTPluginInstance.created_at), desc(IoTPluginInstance.id)
     )
+    if scope_tid:
+        count_stmt = count_stmt.where(IoTPluginInstance.tenant_id == scope_tid)
+        list_stmt = list_stmt.where(IoTPluginInstance.tenant_id == scope_tid)
+    total = int((await session.execute(count_stmt)).scalar_one())
+    rows = list((await session.execute(list_stmt.limit(size).offset(start))).scalars().all())
     plugin_ids = {i.plugin_id for i in rows}
     pmap: dict[str, str] = {}
     if plugin_ids:
@@ -1554,14 +1620,16 @@ async def list_plugin_instances(
 )
 async def create_plugin_instance(
     payload: PluginInstanceCreate,
+    request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> PluginInstanceOut:
+    tenant_id = _bind_iot_tenant(request, payload.tenant_id)
     plugin = await session.get(IoTPlugin, payload.plugin_id)
     if plugin is None:
         raise HTTPException(status_code=404, detail="关联插件不存在")
     inst = IoTPluginInstance(
         plugin_id=plugin.id,
-        tenant_id=payload.tenant_id,
+        tenant_id=tenant_id,
         name=payload.name.strip(),
         config_json=payload.config_json,
         status="RUNNING",
@@ -1642,8 +1710,10 @@ async def list_products(
 @app.post("/api/v1/iot/products", response_model=ProductOut, status_code=status.HTTP_201_CREATED)
 async def create_product(
     payload: ProductCreate,
+    request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> ProductOut:
+    _require_iot_platform_admin(request)
     dup = (
         await session.execute(select(IoTProduct).where(IoTProduct.product_code == payload.product_code))
     ).scalar_one_or_none()
@@ -1668,8 +1738,10 @@ async def create_product(
 async def update_product(
     product_id: str,
     payload: ProductUpdate,
+    request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> ProductOut:
+    _require_iot_platform_admin(request)
     prod = await session.get(IoTProduct, product_id)
     if prod is None:
         raise HTTPException(status_code=404, detail="产品不存在")
@@ -1693,8 +1765,10 @@ async def update_product(
 @app.delete("/api/v1/iot/products/{product_id}")
 async def delete_product(
     product_id: str,
+    request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
+    _require_iot_platform_admin(request)
     prod = await session.get(IoTProduct, product_id)
     if prod is None:
         raise HTTPException(status_code=404, detail="产品不存在")
@@ -1937,15 +2011,22 @@ async def list_device_events(
 @app.post("/api/v1/iot/devices", response_model=DeviceOut, status_code=status.HTTP_201_CREATED)
 async def create_device(
     payload: DeviceCreate,
+    request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> DeviceOut:
+    tenant_id = _bind_iot_tenant(request, payload.tenant_id)
+    if payload.plugin_instance_id:
+        # 绑定的插件实例须与设备同租户（或平台级无租户实例）
+        inst = await session.get(IoTPluginInstance, payload.plugin_instance_id)
+        if inst is None or (inst.tenant_id and inst.tenant_id != tenant_id):
+            raise HTTPException(status_code=404, detail="关联插件实例不存在")
     exists = (
         await session.execute(select(IoTDevice).where(IoTDevice.device_code == payload.device_code))
     ).scalar_one_or_none()
     if exists is not None:
         raise HTTPException(status_code=409, detail=f"设备编码「{payload.device_code}」已存在")
     dev = IoTDevice(
-        tenant_id=payload.tenant_id,
+        tenant_id=tenant_id,
         product_id=payload.product_id or None,
         plugin_instance_id=payload.plugin_instance_id or None,
         device_code=payload.device_code.strip(),
@@ -1970,11 +2051,10 @@ async def create_device(
 async def update_device(
     device_id: str,
     payload: DeviceUpdate,
+    request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> DeviceOut:
-    dev = await session.get(IoTDevice, device_id)
-    if dev is None:
-        raise HTTPException(status_code=404, detail="设备不存在")
+    dev = await _load_scoped_device(device_id, request, session)
     for field in ("name", "category", "protocol", "location", "status", "is_enabled", "product_id"):
         val = getattr(payload, field)
         if val is not None:
@@ -1987,11 +2067,10 @@ async def update_device(
 @app.delete("/api/v1/iot/devices/{device_id}")
 async def delete_device(
     device_id: str,
+    request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
-    dev = await session.get(IoTDevice, device_id)
-    if dev is None:
-        raise HTTPException(status_code=404, detail="设备不存在")
+    dev = await _load_scoped_device(device_id, request, session)
     await session.delete(dev)
     await session.commit()
     return {"deleted": True, "id": device_id}
@@ -2005,11 +2084,10 @@ async def delete_device(
 async def report_telemetry(
     device_id: str,
     payload: TelemetryIn,
+    request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> TelemetryOut:
-    dev = await session.get(IoTDevice, device_id)
-    if dev is None:
-        raise HTTPException(status_code=404, detail="设备不存在")
+    dev = await _load_scoped_device(device_id, request, session)
     dev.online_status = "ONLINE"
     dev.alarm_active = payload.is_alarm
     dev.status = "ONLINE"
@@ -2178,7 +2256,7 @@ async def ingest_via_plugin(
     raw_payload: dict[str, Any],
     request: Request,
 ) -> dict[str, Any]:
-    """Multi-tenant high-throughput plugin decode + bounded LRU cache + async micro-batch writer."""
+    """插件解码接入：有界 LRU 元数据缓存 + 异步微批写入，租户作用域只认 ctx/机器密钥。"""
     await _meta_cache.ensure_catalog()
     plugin_meta = _meta_cache.plugins.get(plugin_code)
     if plugin_meta is None:
@@ -2203,7 +2281,9 @@ async def ingest_via_plugin(
         return {"plugin_code": plugin_code, "devices_processed": 0, "metrics_written": 0, "alarms": 0}
 
     dev_map = await _meta_cache.get_devices_batch(codes)
-    scoped_tenant_id = request.headers.get("X-Tenant-Id") or None
+    # 登录用户只能写本租户设备；机器接入密钥/SYSTEM/平台为系统路径。
+    # X-Tenant-Id 可任意伪造，绝不作为接入作用域依据。
+    scoped_tenant_id = _resolve_iot_tenant_scope(request, None)
 
     now = datetime.now(UTC)
     devices_processed = 0
@@ -2222,8 +2302,8 @@ async def ingest_via_plugin(
         if dev_info is None:
             continue
         dev_id, dev_tenant_id, prod_id = dev_info
-        # Multi-tenant anti-spoofing guard: reject cross-tenant writes when X-Tenant-Id is asserted
-        if scoped_tenant_id and dev_tenant_id and dev_tenant_id != scoped_tenant_id:
+        # 跨租户写入拒绝：设备租户与已验证作用域不一致（含无租户设备被租户用户写）
+        if scoped_tenant_id and dev_tenant_id != scoped_tenant_id:
             rejected_cross_tenant += 1
             continue
         props = item.get("properties") or {}

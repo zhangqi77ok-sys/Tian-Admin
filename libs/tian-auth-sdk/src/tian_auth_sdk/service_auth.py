@@ -146,6 +146,7 @@ def install_service_auth(
     exempt_prefixes: Iterable[str] = (),
     exempt_regexes: Iterable[str] = (),
     ingest_key_prefixes: Iterable[str] = (),
+    ingest_key_regexes: Iterable[str] = (),
     enforce: bool | None = None,
     revocation_store: RevocationStore | None = None,
 ) -> None:
@@ -162,7 +163,7 @@ def install_service_auth(
     if must_enforce_at_install:
         resolve_jwt_secret()
         resolve_internal_secret()
-        if ingest_key_prefixes:
+        if ingest_key_prefixes or ingest_key_regexes:
             # IoT 接入密钥同理：配置了接入端点就必须有真实密钥，
             # 已知开发值等于把接入端点公开给任何人。
             assert_strong_secret("IOT_INGEST_API_KEY", os.getenv("IOT_INGEST_API_KEY", ""))
@@ -170,6 +171,7 @@ def install_service_auth(
     prefix_tuple = tuple(exempt_prefixes)
     compiled_regexes = tuple(re.compile(p) for p in exempt_regexes)
     ingest_prefixes = tuple(ingest_key_prefixes)
+    ingest_regexes = tuple(re.compile(p) for p in ingest_key_regexes)
     rev_store = revocation_store
 
     @app.middleware("http")
@@ -193,11 +195,16 @@ def install_service_auth(
         must_enforce = enforce if enforce is not None else service_auth_required()
 
         # Machine-to-machine ingest key support (e.g. IoT HTTP edge gateways)
-        if ingest_prefixes and path.startswith(ingest_prefixes):
+        if (ingest_prefixes and path.startswith(ingest_prefixes)) or any(
+            rx.match(path) for rx in ingest_regexes
+        ):
             expected_key = os.getenv("IOT_INGEST_API_KEY", "").strip()
             provided_key = request.headers.get("X-IoT-Ingest-Key", "").strip()
             if expected_key and provided_key and provided_key == expected_key:
-                # 机器接入密钥已验证的系统路径，无用户 ctx，显式 bypass
+                # 机器接入密钥已验证的系统路径，无用户 ctx，显式 bypass；
+                # 标记供处理器区分「系统接入」与「鉴权关闭的本地开发」，
+                # 处理器据此决定是否可代任意租户执行，绝不信任租户头。
+                request.state.ingest_key_authenticated = True
                 with system_bypass_scope():
                     return await call_next(request)
 
