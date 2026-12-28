@@ -9,11 +9,16 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query, status
+from fastapi import FastAPI, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
-from tian_auth_sdk.service_auth import install_service_auth
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
+from tian_auth_sdk.context import ActorType
+from tian_auth_sdk.service_auth import (
+    enforce_ctx_identity,
+    install_service_auth,
+    require_system_ctx,
+)
 from tian_contracts.events import DomainEventEnvelope, EventSubjects
 from tian_contracts.forms import FormRecordSubmittedPayload
 from tian_contracts.workflows import RebacRelationTuple, WorkflowFinishedPayload
@@ -276,7 +281,14 @@ def create_workflow_app(
     attach_kernel_probes(app, service_name="workflow-service", readiness_checks={"postgres": _db_ready})
 
     @app.post("/api/v1/workflows/definitions", status_code=status.HTTP_201_CREATED)
-    async def create_definition(body: WfDefCreate) -> dict[str, Any]:
+    async def create_definition(request: Request, body: WfDefCreate) -> dict[str, Any]:
+        # 身份只认签名 ctx：请求体声称的租户不一致即拒绝，并以 ctx 覆盖
+        auth_ctx = enforce_ctx_identity(
+            request, tenant_id=body.tenant_id, root_tenant_id=body.root_tenant_id
+        )
+        if auth_ctx is not None and auth_ctx.actor_type != ActorType.SYSTEM:
+            body.tenant_id = auth_ctx.effective_tenant_id
+            body.root_tenant_id = auth_ctx.root_tenant_id
         async with session_factory() as session:
             max_ver = (
                 await session.execute(
@@ -302,17 +314,32 @@ def create_workflow_app(
             return {"id": defn.id, "wf_key": defn.wf_key, "version": defn.version, "name": defn.name}
 
     @app.post("/api/v1/workflows/instances", status_code=status.HTTP_201_CREATED)
-    async def start_instance(body: WfStartRequest) -> dict[str, Any]:
+    async def start_instance(request: Request, body: WfStartRequest) -> dict[str, Any]:
+        # 发起人只认签名 ctx，禁止冒充他人发起或跨集团启动流程；
+        # 事件触发的内部启动走 _start_workflow_internal，不经此入口
+        auth_ctx = enforce_ctx_identity(
+            request,
+            tenant_id=body.tenant_id,
+            root_tenant_id=body.root_tenant_id,
+            user_id=body.initiator_id,
+        )
+        if auth_ctx is not None and auth_ctx.actor_type != ActorType.SYSTEM:
+            body.tenant_id = auth_ctx.effective_tenant_id
+            body.root_tenant_id = auth_ctx.root_tenant_id
+            body.initiator_id = auth_ctx.user_id
         return await _start_workflow_internal(body)
 
     @app.get("/api/v1/workflows/tasks/todo")
     async def list_todo_tasks(
+        request: Request,
         tenant_id: str = Query(...),
         assignee_id: str = Query(...),
         status_filter: str = Query(default="PENDING", alias="status"),
         limit: int = Query(default=50, ge=1, le=200),
     ) -> list[dict[str, Any]]:
         """Flat read-model query indexed on (tenant_id, assignee_id, status, created_at)."""
+        # 待办只查本人：assignee 声称值必须与签名 ctx 一致
+        enforce_ctx_identity(request, tenant_id=tenant_id, user_id=assignee_id)
         async with session_factory() as session:
             rows = (
                 (
@@ -349,7 +376,16 @@ def create_workflow_app(
             ]
 
     @app.post("/api/v1/workflows/tasks/{task_id}/action")
-    async def act_on_task(task_id: str, body: TaskActionRequest) -> dict[str, Any]:
+    async def act_on_task(
+        request: Request, task_id: str, body: TaskActionRequest
+    ) -> dict[str, Any]:
+        # 处理人只认签名 ctx，禁止冒充审批人通过/驳回/转办
+        auth_ctx = enforce_ctx_identity(
+            request, tenant_id=body.tenant_id, user_id=body.actor_id
+        )
+        if auth_ctx is not None and auth_ctx.actor_type != ActorType.SYSTEM:
+            body.tenant_id = auth_ctx.effective_tenant_id
+            body.actor_id = auth_ctx.user_id
         action = body.action.upper()
         async with session_factory() as session:
             task = (
@@ -558,8 +594,12 @@ def create_workflow_app(
             raise HTTPException(status_code=422, detail=f"Unsupported action {action!r}.")
 
     @app.post("/api/v1/workflows/sla/escalate")
-    async def escalate_overdue_tasks(now_iso: str | None = Query(default=None)) -> dict[str, Any]:
+    async def escalate_overdue_tasks(
+        request: Request, now_iso: str | None = Query(default=None)
+    ) -> dict[str, Any]:
         """SLA timeout escalation endpoint (called by scheduler-service or Temporal timer)."""
+        # 跨租户扫描升级是系统任务，普通登录用户不得触发
+        require_system_ctx(request)
         now = datetime.fromisoformat(now_iso.replace("Z", "+00:00")) if now_iso else datetime.now(UTC)
         escalated: list[str] = []
         async with session_factory() as session:

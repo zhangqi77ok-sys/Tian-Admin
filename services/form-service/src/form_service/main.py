@@ -9,13 +9,13 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query, status
+from fastapi import FastAPI, HTTPException, Query, Request, status
 from jsonschema import Draft202012Validator
 from pydantic import BaseModel, Field
 from sqlalchemy import asc, desc, func, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
-from tian_auth_sdk.context import TenantContext
-from tian_auth_sdk.service_auth import install_service_auth
+from tian_auth_sdk.context import ActorType, TenantContext
+from tian_auth_sdk.service_auth import enforce_ctx_identity, install_service_auth
 from tian_contracts.events import DomainEventEnvelope, EventSubjects
 from tian_contracts.forms import FormIndexMapping, FormRecordSubmittedPayload
 from tian_contracts.workflows import WorkflowFinishedPayload
@@ -184,7 +184,14 @@ def create_form_app(
     attach_kernel_probes(app, service_name="form-service", readiness_checks={"postgres": _db_ready})
 
     @app.post("/api/v1/forms/definitions", status_code=status.HTTP_201_CREATED)
-    async def create_definition(body: FormDefCreate) -> dict[str, Any]:
+    async def create_definition(request: Request, body: FormDefCreate) -> dict[str, Any]:
+        # 身份只认签名 ctx：请求体声称的租户不一致即拒绝，并以 ctx 覆盖
+        auth_ctx = enforce_ctx_identity(
+            request, tenant_id=body.tenant_id, root_tenant_id=body.root_tenant_id
+        )
+        if auth_ctx is not None and auth_ctx.actor_type != ActorType.SYSTEM:
+            body.tenant_id = auth_ctx.effective_tenant_id
+            body.root_tenant_id = auth_ctx.root_tenant_id
         ctx = _make_ctx(body.tenant_id, body.root_tenant_id)
         async with storage_router.session(ctx) as (session, _target):
             max_ver = (
@@ -228,10 +235,12 @@ def create_form_app(
 
     @app.get("/api/v1/forms/definitions")
     async def list_definitions(
+        request: Request,
         tenant_id: str = Query(...),
         root_tenant_id: str | None = Query(default=None),
         form_key: str | None = Query(default=None),
     ) -> list[dict[str, Any]]:
+        enforce_ctx_identity(request, tenant_id=tenant_id, root_tenant_id=root_tenant_id)
         ctx = _make_ctx(tenant_id, root_tenant_id)
         async with storage_router.session(ctx) as (session, _target):
             stmt = select(FormDefinition).where(FormDefinition.tenant_id == tenant_id)
@@ -255,7 +264,18 @@ def create_form_app(
             ]
 
     @app.post("/api/v1/forms/records", status_code=status.HTTP_201_CREATED)
-    async def create_record(body: FormRecordCreate) -> dict[str, Any]:
+    async def create_record(request: Request, body: FormRecordCreate) -> dict[str, Any]:
+        # 填报人只认签名 ctx，禁止冒充他人填报或跨集团落单
+        auth_ctx = enforce_ctx_identity(
+            request,
+            tenant_id=body.tenant_id,
+            root_tenant_id=body.root_tenant_id,
+            user_id=body.reporter_id,
+        )
+        if auth_ctx is not None and auth_ctx.actor_type != ActorType.SYSTEM:
+            body.tenant_id = auth_ctx.effective_tenant_id
+            body.root_tenant_id = auth_ctx.root_tenant_id
+            body.reporter_id = auth_ctx.user_id
         ctx = _make_ctx(body.tenant_id, body.root_tenant_id, user_id=body.reporter_id)
         async with storage_router.session(ctx) as (session, target):
             defn = (
@@ -388,6 +408,7 @@ def create_form_app(
 
     @app.get("/api/v1/forms/records")
     async def list_records_fast(
+        request: Request,
         tenant_id: str = Query(...),
         root_tenant_id: str | None = Query(default=None),
         form_key: str | None = Query(default=None),
@@ -402,6 +423,7 @@ def create_form_app(
         offset: int = Query(default=0, ge=0),
     ) -> dict[str, Any]:
         """High-throughput SQLAlchemy Core read path bypassing ORM entity hydration."""
+        enforce_ctx_identity(request, tenant_id=tenant_id, root_tenant_id=root_tenant_id)
         ctx = _make_ctx(tenant_id, root_tenant_id)
         tbl = FormRecord.__table__
         allowed_sort_cols = {"created_at", "updated_at", "num_1", "num_2", "str_1", "dt_1"}
@@ -462,10 +484,12 @@ def create_form_app(
 
     @app.get("/api/v1/forms/records/{record_id}")
     async def get_record(
+        request: Request,
         record_id: str,
         tenant_id: str = Query(...),
         root_tenant_id: str | None = Query(default=None),
     ) -> dict[str, Any]:
+        enforce_ctx_identity(request, tenant_id=tenant_id, root_tenant_id=root_tenant_id)
         ctx = _make_ctx(tenant_id, root_tenant_id)
         async with storage_router.session(ctx) as (session, _target):
             rec = (

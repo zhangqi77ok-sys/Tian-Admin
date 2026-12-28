@@ -17,10 +17,10 @@ import re
 import uuid
 from collections.abc import Iterable
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from tian_auth_sdk.context import TenantContext, tenant_context_scope
+from tian_auth_sdk.context import ActorType, TenantContext, tenant_context_scope
 from tian_auth_sdk.pep import INTERNAL_CONTEXT_HEADER
 from tian_auth_sdk.revocation import RevocationStore, get_revocation_store
 from tian_auth_sdk.token import (
@@ -249,3 +249,71 @@ def install_service_auth(
         request.state.tenant_context = ctx
         with tenant_context_scope(ctx):
             return await call_next(request)
+
+
+def enforce_ctx_identity(
+    request: Request,
+    *,
+    tenant_id: str | None = None,
+    root_tenant_id: str | None = None,
+    user_id: str | None = None,
+) -> TenantContext | None:
+    """下游服务身份校验：租户与用户只认中间件注入的签名 ctx。
+
+    请求体/查询参数里声称的 tenant_id、root_tenant_id、user_id
+    （reporter/initiator/actor/assignee 等）仅作一致性核对，与 ctx
+    不一致一律 403，杜绝低权限账号跨集团操作或冒充他人。SYSTEM
+    上下文是服务间系统调用，可代任意租户执行，不做一致性核对。
+
+    返回 ctx 供调用方覆盖请求体字段；无 ctx 且显式关闭鉴权
+    （本地开发 opt-out）时返回 None，调用方回退请求体声称值；
+    鉴权开启却无 ctx（中间件被绕过）直接 401，fail-closed。
+    """
+    ctx: TenantContext | None = getattr(request.state, "tenant_context", None)
+    if ctx is None:
+        if service_auth_required():
+            raise HTTPException(
+                status_code=401,
+                detail="缺少已验证的租户上下文，拒绝执行。",
+            )
+        return None
+    if ctx.actor_type == ActorType.SYSTEM:
+        return ctx
+    if tenant_id and tenant_id not in (ctx.effective_tenant_id, ctx.actor_tenant_id):
+        raise HTTPException(
+            status_code=403,
+            detail="请求声称的租户与已验证上下文不一致，拒绝跨租户操作。",
+        )
+    if root_tenant_id and root_tenant_id != ctx.root_tenant_id:
+        raise HTTPException(
+            status_code=403,
+            detail="请求声称的集团与已验证上下文不一致，拒绝跨集团操作。",
+        )
+    if user_id and user_id != ctx.user_id:
+        raise HTTPException(
+            status_code=403,
+            detail="请求声称的用户与已验证上下文不一致，拒绝冒充他人。",
+        )
+    return ctx
+
+
+def require_system_ctx(request: Request) -> TenantContext | None:
+    """跨租户系统任务（如 SLA 升级）只认 SYSTEM 上下文。
+
+    鉴权开启时普通登录用户一律 403；显式关闭鉴权的本地开发
+    返回 None 保持兼容。
+    """
+    ctx: TenantContext | None = getattr(request.state, "tenant_context", None)
+    if ctx is None:
+        if service_auth_required():
+            raise HTTPException(
+                status_code=401,
+                detail="缺少已验证的租户上下文，拒绝执行。",
+            )
+        return None
+    if ctx.actor_type != ActorType.SYSTEM:
+        raise HTTPException(
+            status_code=403,
+            detail="该操作为跨租户系统任务，仅系统上下文可执行。",
+        )
+    return ctx
