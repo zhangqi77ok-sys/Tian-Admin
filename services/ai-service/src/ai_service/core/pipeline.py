@@ -122,24 +122,47 @@ class AgentPipeline:
                 )
                 break
 
-            # ⑤ 调用模型线协议流式推理
+            # ⑤ 调用模型线协议流式推理（支持主备模型降级链：主模型未吐字前遇 5xx/超时自动无感切换备用渠道）
             step_text_parts: list[str] = []
             step_tool_calls: list[WireToolCall] = []
-            async for chunk in adapter.stream_chat(
-                endpoint=state.endpoint,
-                messages=state.messages,
-                tools=openai_tools,
-            ):
-                if chunk.kind == "text_delta" and chunk.text:
-                    step_text_parts.append(chunk.text)
-                    yield PipelineEvent(type="token", data={"delta": chunk.text})
-                elif chunk.kind == "reasoning_delta" and chunk.text:
-                    yield PipelineEvent(type="reasoning", data={"delta": chunk.text})
-                elif chunk.kind == "tool_call" and chunk.tool_call is not None:
-                    step_tool_calls.append(chunk.tool_call)
-                elif chunk.kind == "usage":
-                    state.prompt_tokens += chunk.prompt_tokens
-                    state.completion_tokens += chunk.completion_tokens
+            endpoints_to_try = [state.endpoint, *(state.extras.get("fallback_endpoints") or [])]
+            last_stream_err: Exception | None = None
+            for ep_idx, ep in enumerate(endpoints_to_try):
+                ep_adapter = self.registry.get_model(ep.provider_type) or adapter
+                got_output = False
+                try:
+                    async for chunk in ep_adapter.stream_chat(
+                        endpoint=ep,
+                        messages=state.messages,
+                        tools=openai_tools,
+                    ):
+                        if chunk.kind == "text_delta" and chunk.text:
+                            got_output = True
+                            step_text_parts.append(chunk.text)
+                            yield PipelineEvent(type="token", data={"delta": chunk.text})
+                        elif chunk.kind == "reasoning_delta" and chunk.text:
+                            got_output = True
+                            yield PipelineEvent(type="reasoning", data={"delta": chunk.text})
+                        elif chunk.kind == "tool_call" and chunk.tool_call is not None:
+                            got_output = True
+                            step_tool_calls.append(chunk.tool_call)
+                        elif chunk.kind == "usage":
+                            state.prompt_tokens += chunk.prompt_tokens
+                            state.completion_tokens += chunk.completion_tokens
+                    if ep_idx > 0:
+                        state.extras["active_fallback_model"] = ep.model_name
+                    last_stream_err = None
+                    break
+                except Exception as exc:
+                    last_stream_err = exc
+                    # 已输出部分内容或无更多备用渠道时不再重试，直接抛出
+                    if got_output or ep_idx + 1 >= len(endpoints_to_try):
+                        raise
+                    state.extras.setdefault("fallback_events", []).append(
+                        f"{ep.model_name} 失败({type(exc).__name__})，自动切换备用渠道"
+                    )
+            if last_stream_err is not None:
+                raise last_stream_err
 
             step_text = "".join(step_text_parts)
             if step_text:
@@ -445,5 +468,11 @@ class AgentPipeline:
                     }
                     state.extras.setdefault("auto_charts", []).append(chart_spec)
                     emitted.append(PipelineEvent(type="chart", data=chart_spec))
+            # 透传由 agent.delegate 下发给子专家后生成的真实趋势图
+            if exec_status == "COMPLETED" and isinstance(raw, dict) and isinstance(raw.get("charts"), list):
+                for ch_spec in raw["charts"]:
+                    if isinstance(ch_spec, dict) and ch_spec.get("xAxis") and ch_spec.get("series"):
+                        state.extras.setdefault("auto_charts", []).append(ch_spec)
+                        emitted.append(PipelineEvent(type="chart", data=ch_spec))
 
         return False, emitted

@@ -1080,35 +1080,46 @@ async def _ensure_presence_schema() -> None:
     ]
     if engine.dialect.name != "postgresql":
         return
-    async with engine.begin() as conn:
-        for stmt in statements:
-            await conn.execute(text(stmt))
-        await conn.execute(
-            text(
-                "UPDATE iot_devices SET online_status = CASE "
-                "WHEN status = 'OFFLINE' THEN 'OFFLINE' ELSE 'ONLINE' END "
-                "WHERE online_status IS NULL OR online_status = ''"
+    try:
+        async with engine.begin() as conn:
+            for stmt in statements:
+                await conn.execute(text(stmt))
+            await conn.execute(
+                text(
+                    "UPDATE iot_devices SET online_status = CASE "
+                    "WHEN status = 'OFFLINE' THEN 'OFFLINE' ELSE 'ONLINE' END "
+                    "WHERE online_status IS NULL OR online_status = ''"
+                )
             )
-        )
-        await conn.execute(text("UPDATE iot_devices SET alarm_active = TRUE WHERE status = 'ALARM'"))
-        perf_ddls = [
-            "CREATE EXTENSION IF NOT EXISTS pg_trgm",
-            "CREATE INDEX IF NOT EXISTS ix_iot_telemetry_recorded_id_desc ON iot_telemetry (recorded_at DESC, id DESC)",
-            "CREATE INDEX IF NOT EXISTS ix_iot_telemetry_device_recorded_desc ON iot_telemetry (device_id, recorded_at DESC, id DESC)",
-            "CREATE INDEX IF NOT EXISTS ix_iot_telemetry_metric_recorded_desc ON iot_telemetry (metric_key, recorded_at DESC, id DESC)",
-            "CREATE INDEX IF NOT EXISTS ix_iot_telemetry_alarm_recorded_desc ON iot_telemetry (recorded_at DESC, id DESC) WHERE is_alarm IS TRUE",
-            "CREATE INDEX IF NOT EXISTS ix_iot_telemetry_metric_trgm ON iot_telemetry USING gin (metric_key gin_trgm_ops)",
-            "CREATE INDEX IF NOT EXISTS ix_iot_devices_created_id_desc ON iot_devices (created_at DESC, id DESC)",
-            "CREATE INDEX IF NOT EXISTS ix_iot_devices_online_status ON iot_devices (online_status)",
-            "CREATE INDEX IF NOT EXISTS ix_iot_devices_alarm_active ON iot_devices (id) WHERE alarm_active IS TRUE",
-            "CREATE INDEX IF NOT EXISTS ix_iot_devices_code_trgm ON iot_devices USING gin (device_code gin_trgm_ops)",
-            "CREATE INDEX IF NOT EXISTS ix_iot_devices_name_trgm ON iot_devices USING gin (name gin_trgm_ops)",
-            "CREATE INDEX IF NOT EXISTS ix_iot_devices_location_trgm ON iot_devices USING gin (location gin_trgm_ops)",
-            "ANALYZE iot_devices",
-            "ANALYZE iot_telemetry",
-        ]
-        for ddl in perf_ddls:
-            await conn.execute(text(ddl))
+            await conn.execute(text("UPDATE iot_devices SET alarm_active = TRUE WHERE status = 'ALARM'"))
+            perf_ddls = [
+                "CREATE EXTENSION IF NOT EXISTS pg_trgm",
+                "CREATE INDEX IF NOT EXISTS ix_iot_telemetry_recorded_id_desc ON iot_telemetry (recorded_at DESC, id DESC)",
+                "CREATE INDEX IF NOT EXISTS ix_iot_telemetry_device_recorded_desc ON iot_telemetry (device_id, recorded_at DESC, id DESC)",
+                "CREATE INDEX IF NOT EXISTS ix_iot_telemetry_metric_recorded_desc ON iot_telemetry (metric_key, recorded_at DESC, id DESC)",
+                "CREATE INDEX IF NOT EXISTS ix_iot_telemetry_alarm_recorded_desc ON iot_telemetry (recorded_at DESC, id DESC) WHERE is_alarm IS TRUE",
+                "CREATE INDEX IF NOT EXISTS ix_iot_telemetry_metric_trgm ON iot_telemetry USING gin (metric_key gin_trgm_ops)",
+                "CREATE INDEX IF NOT EXISTS ix_iot_devices_created_id_desc ON iot_devices (created_at DESC, id DESC)",
+                "CREATE INDEX IF NOT EXISTS ix_iot_devices_online_status ON iot_devices (online_status)",
+                "CREATE INDEX IF NOT EXISTS ix_iot_devices_alarm_active ON iot_devices (id) WHERE alarm_active IS TRUE",
+                "CREATE INDEX IF NOT EXISTS ix_iot_devices_code_trgm ON iot_devices USING gin (device_code gin_trgm_ops)",
+                "CREATE INDEX IF NOT EXISTS ix_iot_devices_name_trgm ON iot_devices USING gin (name gin_trgm_ops)",
+                "CREATE INDEX IF NOT EXISTS ix_iot_devices_location_trgm ON iot_devices USING gin (location gin_trgm_ops)",
+                "ANALYZE iot_devices",
+                "ANALYZE iot_telemetry",
+            ]
+            for ddl in perf_ddls:
+                await conn.execute(text(ddl))
+    except Exception as exc:
+        msg = str(exc).lower()
+        if "must be owner" in msg or "permission denied" in msg or "insufficientprivilege" in msg:
+            import logging
+
+            logging.getLogger("iot_service").warning(
+                "Skipping startup ALTER TABLE/DDL under non-owner app role: %s", exc
+            )
+            return
+        raise
 
 
 async def sweep_device_presence(session: AsyncSession) -> dict[str, int]:

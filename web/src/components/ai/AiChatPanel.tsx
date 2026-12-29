@@ -43,6 +43,19 @@ interface ToolOption {
   requires_hitl: boolean;
 }
 
+interface AgentOption {
+  id: string;
+  name: string;
+  avatar?: string;
+  role: string;
+  allowed_tools: string[];
+  category: string;
+  enabled: boolean;
+  opener?: string;
+  welcome_message?: string;
+  starters?: string[];
+}
+
 interface ToolStep {
   id: string;
   tool: string;
@@ -114,6 +127,12 @@ export const AiChatPanel: React.FC = () => {
   }, []);
   const [providers, setProviders] = useState<ProviderOption[]>([]);
   const [providerId, setProviderId] = useState<string>('');
+  const [agents, setAgents] = useState<AgentOption[]>([]);
+  // 可选指定具体专家 Agent；为空字符串表示“通用智能助手（主 Agent 自动发现并按需下发专家）”
+  const [selectedAgentId, setSelectedAgentId] = useState<string>('');
+  // 输入框 @ 单次临时唤起专家（仅作用于当前这条消息，不切换整场会话）
+  const [mentionAgentId, setMentionAgentId] = useState<string>('');
+  const [showMentionMenu, setShowMentionMenu] = useState(false);
   const [tools, setTools] = useState<ToolOption[]>([]);
   const [enableRag, setEnableRag] = useState(true);
   // 默认关闭长思考链，让 Qwen3.5 等推理模型在 T4 上秒级响应
@@ -145,10 +164,13 @@ export const AiChatPanel: React.FC = () => {
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const [sRes, pRes, rRes] = await Promise.all([
+      const [sRes, pRes, rRes, aRes] = await Promise.all([
         apiClient.request<SessionItem[]>('/ai-api/api/v1/ai/sessions', { silentError: true }),
         apiClient.request<ProviderOption[]>('/ai-api/api/v1/ai/providers', { silentError: true }),
         apiClient.request<{ tools: ToolOption[] }>('/ai-api/api/v1/ai/harness/registry', {
+          silentError: true,
+        }),
+        apiClient.request<AgentOption[]>('/ai-api/api/v1/ai/agents?only_enabled=true', {
           silentError: true,
         }),
       ]);
@@ -167,6 +189,7 @@ export const AiChatPanel: React.FC = () => {
         setProviderId((prev) => prev || (provList.find((p) => p.is_default) || provList[0]).id);
       }
       setTools(rRes.data?.tools || []);
+      setAgents(aRes.data || []);
     })();
     return () => {
       cancelled = true;
@@ -360,8 +383,11 @@ export const AiChatPanel: React.FC = () => {
     }
 
     const imagesToSend = [...pendingImages];
+    const effectiveAgentId = mentionAgentId || selectedAgentId || null;
     setInput('');
     setPendingImages([]);
+    setMentionAgentId('');
+    setShowMentionMenu(false);
 
     const assistantId = `stream-${Date.now()}`;
     streamingRef.current = true;
@@ -394,6 +420,7 @@ export const AiChatPanel: React.FC = () => {
         : {
             message: text || '请描述并分析这张图片',
             provider_id: providerId || null,
+            agent_id: effectiveAgentId,
             enable_rag: enableRag,
             enable_thinking: enableThinking,
             enabled_tools: null,
@@ -718,6 +745,27 @@ export const AiChatPanel: React.FC = () => {
             )}
           </select>
 
+          <select
+            className={`ant-input w-44 text-xs ${
+              selectedAgentId && !multiAgentMode ? 'border-[#1677ff] bg-blue-50/40 font-medium text-[#1677ff]' : ''
+            }`}
+            value={multiAgentMode ? '' : selectedAgentId}
+            disabled={multiAgentMode}
+            onChange={(e) => setSelectedAgentId(e.target.value)}
+            title={
+              multiAgentMode
+                ? '主从多智能体编排模式下由主控 Agent 自动调度所有专家'
+                : '可指定具体专家 Agent 专职作答，也可不选（使用通用智能助手）'
+            }
+          >
+            <option value="">{multiAgentMode ? '自动调度所有专家' : '通用智能助手（不指定专家）'}</option>
+            {agents.map((a) => (
+              <option key={a.id} value={a.id}>
+                专家：{a.name}
+              </option>
+            ))}
+          </select>
+
           <button
             type="button"
             onClick={() => setEnableThinking((v) => !v)}
@@ -769,12 +817,96 @@ export const AiChatPanel: React.FC = () => {
           </span>
         </div>
 
+        {/* 选中具体专家时的身份提示横幅 */}
+        {!multiAgentMode && selectedAgentId && (() => {
+          const activeExpert = agents.find((a) => a.id === selectedAgentId);
+          if (!activeExpert) return null;
+          return (
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50/60 px-3 py-2 text-[11px]">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1 font-semibold text-[#1677ff]">
+                  <Bot className="h-3.5 w-3.5" />
+                  当前专家：{activeExpert.name}
+                </span>
+                <span className="text-slate-600">{activeExpert.role}</span>
+                {activeExpert.allowed_tools.length > 0 && (
+                  <span className="flex flex-wrap gap-1">
+                    {activeExpert.allowed_tools.map((tn) => (
+                      <span key={tn} className="rounded bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
+                        {tn}
+                      </span>
+                    ))}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedAgentId('')}
+                className="shrink-0 rounded border border-blue-200 bg-white px-2 py-0.5 text-[10px] text-[#1677ff] hover:bg-blue-100/50"
+              >
+                切回通用助手
+              </button>
+            </div>
+          );
+        })()}
+
         {/* 消息流（按：用户消息 → 思考/工具步骤 → Markdown 最终回答 → 引用角标 顺序整齐渲染） */}
         <div className="flex-1 space-y-3 overflow-y-auto py-4 text-xs">
           {messages.length === 0 ? (
-            <div className="flex h-full flex-col items-center justify-center gap-2 text-slate-400">
-              <Bot className="h-8 w-8 text-slate-300" />
-              <span>已开启「快速模式」跳过冗长思考链，支持图文提问、工具调用与知识库问答</span>
+            <div className="flex h-full flex-col items-center justify-center gap-4 px-4 py-6">
+              <div className="text-center">
+                <Bot className="mx-auto mb-2 h-8 w-8 text-[#1677ff]/70" />
+                <div className="text-sm font-semibold text-slate-800">
+                  {!multiAgentMode && selectedAgentId
+                    ? agents.find((a) => a.id === selectedAgentId)?.name || selectedAgentId
+                    : 'Tian-Admin 智能助手'}
+                </div>
+                <p className="mt-1 max-w-lg text-xs text-slate-500">
+                  {!multiAgentMode && selectedAgentId
+                    ? agents.find((a) => a.id === selectedAgentId)?.opener ||
+                      agents.find((a) => a.id === selectedAgentId)?.welcome_message ||
+                      '已锁定专职专家，请直接提问'
+                    : '不选专家时由主 Agent 自动发现并按需下发给已发布专家；也可直接点击下方专家卡片，或在输入框打 @ 单次唤起'}
+                </p>
+              </div>
+              {!multiAgentMode && !selectedAgentId && agents.length > 0 && (
+                <div className="grid w-full max-w-2xl grid-cols-1 gap-2 sm:grid-cols-3">
+                  {agents.slice(0, 6).map((a) => (
+                    <button
+                      key={a.id}
+                      type="button"
+                      onClick={() => setSelectedAgentId(a.id)}
+                      className="rounded-lg border border-slate-200 bg-slate-50/60 p-2.5 text-left transition hover:border-[#1677ff] hover:bg-blue-50/40"
+                    >
+                      <div className="flex items-center gap-1.5 font-semibold text-slate-800">
+                        <span className="inline-flex h-5 w-5 items-center justify-center rounded bg-[#1677ff] text-[10px] text-white">
+                          {a.avatar || a.name.slice(0, 1)}
+                        </span>
+                        <span className="truncate">{a.name}</span>
+                      </div>
+                      <div className="mt-1 line-clamp-2 text-[11px] text-slate-500">{a.role}</div>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {!multiAgentMode && selectedAgentId && (() => {
+                const stList = agents.find((a) => a.id === selectedAgentId)?.starters || [];
+                if (stList.length === 0) return null;
+                return (
+                  <div className="flex flex-wrap justify-center gap-1.5">
+                    {stList.map((st, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => setInput(st)}
+                        className="rounded-full border border-blue-200 bg-blue-50/50 px-3 py-1 text-[11px] text-[#1677ff] hover:bg-blue-100/60"
+                      >
+                        {st}
+                      </button>
+                    ))}
+                  </div>
+                );
+              })()}
             </div>
           ) : (
             messages.map((m) => {
@@ -1007,42 +1139,92 @@ export const AiChatPanel: React.FC = () => {
           </div>
         )}
 
-        {/* 底部输入栏 */}
-        <div className="flex items-end gap-2 border-t border-slate-100 pt-3">
-          <label
-            title="上传图片（支持多模态视觉模型分析）"
-            className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-600 hover:border-blue-300 hover:bg-blue-50 hover:text-[#1677ff]"
-          >
-            <ImagePlus className="h-4 w-4" />
-            <input
-              type="file"
-              accept="image/*"
-              multiple
-              className="hidden"
-              onChange={(e) => void handleImagePick(e.target.files)}
+        {/* 底部输入栏（支持 @ 实时联想单次唤起已发布专家） */}
+        <div className="relative border-t border-slate-100 pt-3">
+          {showMentionMenu && !multiAgentMode && agents.length > 0 && (
+            <div className="absolute bottom-full left-10 z-20 mb-2 w-72 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
+              <div className="px-2 py-1 text-[10px] font-semibold text-slate-400">
+                单次 @ 唤起已发布专家（不切换整场会话）
+              </div>
+              {agents.map((a) => (
+                <button
+                  key={a.id}
+                  type="button"
+                  onClick={() => {
+                    setMentionAgentId(a.id);
+                    setInput((prev) => prev.replace(/@$/, `@${a.name} `));
+                    setShowMentionMenu(false);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs hover:bg-blue-50"
+                >
+                  <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded bg-[#1677ff] text-[10px] font-bold text-white">
+                    {a.avatar || a.name.slice(0, 1)}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="font-medium text-slate-800">{a.name}</div>
+                    <div className="truncate text-[10px] text-slate-400">{a.role}</div>
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {mentionAgentId && (
+            <div className="mb-1.5 flex items-center gap-2 text-[11px]">
+              <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-0.5 font-medium text-[#1677ff]">
+                本条已 @ 唤起：{agents.find((a) => a.id === mentionAgentId)?.name || mentionAgentId}
+                <button
+                  type="button"
+                  onClick={() => setMentionAgentId('')}
+                  className="ml-1 text-slate-400 hover:text-slate-700"
+                >
+                  ×
+                </button>
+              </span>
+            </div>
+          )}
+
+          <div className="flex items-end gap-2">
+            <label
+              title="上传图片（支持多模态视觉模型分析）"
+              className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-600 hover:border-blue-300 hover:bg-blue-50 hover:text-[#1677ff]"
+            >
+              <ImagePlus className="h-4 w-4" />
+              <input
+                type="file"
+                accept="image/*"
+                multiple
+                className="hidden"
+                onChange={(e) => void handleImagePick(e.target.files)}
+              />
+            </label>
+            <textarea
+              rows={2}
+              className="ant-input flex-1 text-xs"
+              placeholder="输入问题，或输入 @ 临时唤起某位专家（Ctrl+Enter 发送）"
+              value={input}
+              onChange={(e) => {
+                const v = e.target.value;
+                setInput(v);
+                setShowMentionMenu(v.endsWith('@') && !multiAgentMode);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') setShowMentionMenu(false);
+                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                  e.preventDefault();
+                  void handleSend();
+                }
+              }}
             />
-          </label>
-          <textarea
-            rows={2}
-            className="ant-input flex-1 text-xs"
-            placeholder="输入问题，或上传现场照片提问（Ctrl+Enter 发送）"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-                e.preventDefault();
-                void handleSend();
-              }
-            }}
-          />
-          <Button
-            variant="primary"
-            icon={<Send className="h-3.5 w-3.5" />}
-            loading={streaming}
-            onClick={() => void handleSend()}
-          >
-            发送
-          </Button>
+            <Button
+              variant="primary"
+              icon={<Send className="h-3.5 w-3.5" />}
+              loading={streaming}
+              onClick={() => void handleSend()}
+            >
+              发送
+            </Button>
+          </div>
         </div>
       </div>
     </div>

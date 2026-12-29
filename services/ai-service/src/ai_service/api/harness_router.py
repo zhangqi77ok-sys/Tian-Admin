@@ -17,7 +17,7 @@ from typing import Any
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 from tian_auth_sdk.token import decrypt_field, encrypt_field
 from tian_contracts.ai import HitlApprovalTicket
@@ -28,6 +28,13 @@ from ai_service.adapters.ledger_memory import InMemorySessionLedger
 from ai_service.adapters.rag_store import ScopedInMemoryRetriever
 from ai_service.adapters.sqlite_store import SqliteSessionLedger
 from ai_service.adapters.wire_openai import OpenAICompatWireAdapter
+from ai_service.core.agent_pkg import (
+    AgentPackageError,
+    AgentPackageManifest,
+    export_agent_zip,
+    parse_agent_zip,
+    render_prompt_variables,
+)
 from ai_service.core.contracts import AgentSpec, ModelEndpoint, RunState, ToolExecContext
 from ai_service.core.eval import EvalCase, score_eval_case, summarize_eval_run
 from ai_service.core.nl2dsl import DimensionDef, DslValidationError, EntitySchema, MetricDef
@@ -36,11 +43,13 @@ from ai_service.core.parsing import DocumentParserRegistry
 from ai_service.core.pipeline import AgentPipeline
 from ai_service.core.registry import HarnessRegistry
 from ai_service.core.security import validate_outbound_url
+from ai_service.plugins.context_expert_catalog import ExpertCatalogProvider
 from ai_service.plugins.context_intent import SemanticIntentProvider
 from ai_service.plugins.context_rag import RagContextProvider
 from ai_service.plugins.context_system import SystemInstructionProvider
 from ai_service.plugins.hooks_audit import InMemoryAuditHook
 from ai_service.plugins.tools_data_qa import DataQueryDslTool
+from ai_service.plugins.tools_delegate import AgentDelegateTool
 from ai_service.plugins.tools_iam import FormsBatchUpdateTool, IamListFormsTool
 from ai_service.plugins.tools_iot import IotListAlarmsTool, IotListDevicesTool, IotListTelemetryTool
 
@@ -169,12 +178,53 @@ class RagSearchRequest(BaseModel):
 
 class AgentSpecCreateRequest(BaseModel):
     id: str = Field(..., min_length=2, max_length=64, pattern=r"^[a-zA-Z0-9._-]+$")
+    version: str = Field(default="1.0.0", max_length=32)
     name: str = Field(..., min_length=1, max_length=80)
+    avatar: str = Field(default="", max_length=8)
     role: str = Field(..., min_length=1, max_length=300)
-    system_prompt: str = Field(..., min_length=1, max_length=4000)
+    system_prompt: str = Field(..., min_length=1, max_length=6000)
     allowed_tools: list[str] = Field(default_factory=list)
+    knowledge_categories: list[str] = Field(default_factory=list)
+    ontology_entities: list[str] = Field(default_factory=list)
+    model_provider_id: str = Field(default="", max_length=64)
+    fallback_provider_ids: list[str] = Field(default_factory=list)
+    temperature: float = Field(default=0.2, ge=0.0, le=1.0)
+    memory_turns: int = Field(default=10, ge=2, le=40)
     max_steps: int = Field(default=4, ge=1, le=8)
-    token_budget: int = Field(default=6000, ge=500, le=20000)
+    token_budget: int = Field(default=8000, ge=500, le=20000)
+    category: str = Field(default="GENERAL", max_length=40)
+    status: str = Field(default="PUBLISHED", max_length=20)  # DRAFT | PUBLISHED
+    scope: str = Field(default="TENANT_ALL", max_length=32)  # TENANT_ALL | OPS_ROLE | ADMIN_ONLY
+    enabled: bool = True
+    opener: str = Field(default="", max_length=500)
+    welcome_message: str = Field(default="", max_length=500)
+    starters: list[str] = Field(default_factory=list)
+    skills: list[dict[str, str]] = Field(default_factory=list)
+
+
+class AgentInvokeRequest(BaseModel):
+    """已发布专家的无头 API 调用请求（供低代码表单、工作流节点或外部机器人调用）。"""
+
+    input: str = Field(..., min_length=1, max_length=16000)
+    variables: dict[str, Any] = Field(default_factory=dict)
+    provider_id: str | None = None
+    enable_thinking: bool = False
+    output_schema: dict[str, Any] | None = None
+
+
+class AgentPreviewChatRequest(BaseModel):
+    """Studio 右侧 Playground 实时调试请求（支持测试草稿或未保存配置，不污染正式用户会话）。"""
+
+    message: str = Field(..., min_length=1, max_length=8000)
+    provider_id: str | None = None
+    enable_thinking: bool = False
+    # 可选未保存草稿覆盖（左侧改动实时生效于右侧调试）
+    system_prompt: str | None = None
+    role: str | None = None
+    allowed_tools: list[str] | None = None
+    max_steps: int | None = None
+    token_budget: int | None = None
+    skills: list[dict[str, str]] | None = None
 
 
 class OrchestrateRequest(BaseModel):
@@ -327,6 +377,7 @@ class SessionCreateRequest(BaseModel):
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=16_000)
     provider_id: str | None = None
+    agent_id: str | None = None  # 可选：指定具体专家 Agent；为空则使用通用智能助手
     enable_rag: bool | None = None
     enabled_tools: list[str] | None = None
     # 是否启用推理模型长思考链（默认 False，大幅提升 T4 / 推理模型首字响应速度）
@@ -561,6 +612,53 @@ def build_harness_router(
         if default_p:
             return default_p
         return next((p for p in visible if p.is_enabled), None)
+
+    def _to_endpoint(prov: ProviderRecord, *, enable_thinking: bool = False) -> ModelEndpoint:
+        api_key = decrypt_field(prov.api_key_enc, _enc_key()) if prov.api_key_enc else ""
+        return ModelEndpoint(
+            provider_id=prov.id,
+            provider_type=prov.provider_type,
+            base_url=prov.base_url,
+            model_name=prov.model_name,
+            api_key=api_key,
+            context_window=prov.context_window,
+            timeout_seconds=prov.timeout_sec,
+            enable_thinking=enable_thinking,
+        )
+
+    def _build_fallback_endpoints(
+        root_tid: str,
+        primary_id: str,
+        fallback_ids: list[str] | None = None,
+        *,
+        enable_thinking: bool = False,
+    ) -> list[ModelEndpoint]:
+        out: list[ModelEndpoint] = []
+        seen = {primary_id}
+        for fid in fallback_ids or []:
+            if not fid or fid in seen:
+                continue
+            fp = _resolve_provider(root_tid, fid)
+            if fp is not None and fp.id not in seen:
+                seen.add(fp.id)
+                out.append(_to_endpoint(fp, enable_thinking=enable_thinking))
+        return out
+
+    # 注册热插拔 L2 专家发现与下发插件（Pi + Agent-as-a-Tool 思想）
+    registry.register_context(
+        ExpertCatalogProvider(
+            lambda: [_serialize_agent(s) for s in agent_specs.values() if (agent_meta.get(s.id) or {}).get("enabled", True)]
+        )
+    )
+    registry.register_tool(
+        AgentDelegateTool(
+            get_pipeline_fn=lambda: pipeline,
+            get_expert_fn=lambda aid: (agent_specs[aid], agent_meta.get(aid) or {}) if aid in agent_specs else None,
+            resolve_endpoint_fn=lambda rtid, pid: (
+                _to_endpoint(p, enable_thinking=False) if (p := _resolve_provider(rtid, pid)) is not None else None
+            ),
+        )
+    )
 
     # ---------- 注册表自省 ----------
     @router.get("/harness/registry")
@@ -1115,6 +1213,15 @@ def build_harness_router(
                 history_msgs.append({"role": "assistant", "content": str(ev.payload["content"])})
 
         authz = await authz_resolver.resolve(request)
+        selected_spec: AgentSpec | None = None
+        if body.agent_id and body.agent_id.strip():
+            selected_spec = agent_specs.get(body.agent_id.strip())
+            if selected_spec is None:
+                raise HTTPException(status_code=404, detail=f"专家 Agent「{body.agent_id}」不存在")
+            meta = agent_meta.get(selected_spec.id) or {}
+            if not meta.get("enabled", True):
+                raise HTTPException(status_code=400, detail=f"专家 Agent「{selected_spec.name}」已停用")
+
         ctx = ToolExecContext(
             user_id=uid,
             tenant_id=tid,
@@ -1125,19 +1232,76 @@ def build_harness_router(
             dept_ids=authz.dept_ids,
             roles=authz.roles,
             permissions=authz.permissions,
+            agent_tool_ceiling=selected_spec.allowed_tools if selected_spec is not None else None,
         )
         enabled_tools = body.enabled_tools if body.enabled_tools is not None else sess.enabled_tools
+        fallback_eps: list[ModelEndpoint] = []
+        if selected_spec is not None:
+            from datetime import UTC, datetime
+
+            meta = agent_meta.get(selected_spec.id) or {}
+            # 若专家绑定了专属模型且本次未显式指定，则切换为专家模型
+            expert_pid = str(meta.get("model_provider_id") or "").strip()
+            if expert_pid and not body.provider_id:
+                exp_prov = _resolve_provider(root_tid, expert_pid)
+                if exp_prov is not None:
+                    endpoint = _to_endpoint(exp_prov, enable_thinking=body.enable_thinking)
+            fallback_eps = _build_fallback_endpoints(
+                root_tid,
+                endpoint.provider_id,
+                list(meta.get("fallback_provider_ids") or []),
+                enable_thinking=body.enable_thinking,
+            )
+            mem_turns = max(2, min(40, int(meta.get("memory_turns") or 10)))
+            history_msgs = history_msgs[-(mem_turns * 2) :]
+            tpl_vars = {
+                "tenant_id": tid,
+                "tenant_name": tid,
+                "user_id": uid,
+                "current_date": datetime.now(UTC).strftime("%Y-%m-%d"),
+            }
+            rendered_prompt = render_prompt_variables(selected_spec.system_prompt, tpl_vars)
+            skill_blocks = [
+                f"### Skill: {sk.get('name', 'SOP')}\n{render_prompt_variables(str(sk.get('content', '')), tpl_vars)}"
+                for sk in (meta.get("skills") or [])
+                if isinstance(sk, dict) and sk.get("content")
+            ]
+            skills_text = ("\n\n【专属业务技能】\n" + "\n\n".join(skill_blocks)) if skill_blocks else ""
+            # 选中具体专家时：注入专家指令 + Skill 并约束其工具白名单（仍受用户 IAM 权限交集约束）
+            history_msgs = [
+                {
+                    "role": "system",
+                    "content": (
+                        f"【当前专家身份：{selected_spec.name}】\n"
+                        f"职责范围：{selected_spec.role}\n"
+                        f"专职指令：{rendered_prompt}{skills_text}"
+                    ),
+                },
+                *history_msgs,
+            ]
+            effective_tools: set[str] | None = set(selected_spec.allowed_tools)
+            effective_steps = min(body.max_steps, selected_spec.max_steps)
+            effective_budget = selected_spec.token_budget
+            active_agent_id = selected_spec.id
+        else:
+            effective_tools = set(enabled_tools) if enabled_tools is not None else None
+            effective_steps = body.max_steps
+            effective_budget = 16_000
+            active_agent_id = "tian-copilot"
+
         state = RunState(
             session_id=session_id,
-            agent_id="tian-copilot",
+            agent_id=active_agent_id,
             user_input=body.message,
             ctx=ctx,
             endpoint=endpoint,
             enable_rag=body.enable_rag if body.enable_rag is not None else sess.enable_rag,
-            enabled_tools=set(enabled_tools) if enabled_tools is not None else None,
+            enabled_tools=effective_tools,
             images=list(body.images or [])[:4],
-            max_steps=body.max_steps,
+            max_steps=effective_steps,
+            token_budget=effective_budget,
             messages=history_msgs,
+            extras={"fallback_endpoints": fallback_eps} if fallback_eps else {},
         )
 
         async def _sse_gen():
@@ -1287,61 +1451,182 @@ def build_harness_router(
             ],
         }
 
-    # ---------- 专职子 Agent 注册表与多智能体编排 ----------
-    agent_specs: dict[str, AgentSpec] = {
-        "rag-researcher": AgentSpec(
-            id="rag-researcher",
-            name="知识检索专员",
-            role="专注检索企业知识库、规范制度与历史文档，给出带引用的精准依据",
-            system_prompt="你是知识检索专员。请优先依据已注入的企业知识库内容提炼关键条款与操作步骤，禁止编造。",
-            allowed_tools=frozenset(),
-            max_steps=3,
-            token_budget=5000,
-        ),
-        "iot-operator": AgentSpec(
-            id="iot-operator",
-            name="IoT 运维专员",
-            role="负责查询物联设备清单、在线状态、历史遥测时序数据与实时告警信息",
-            system_prompt="你是 IoT 运维专员。查设备列表用 iot.list_devices，查设备历史趋势/遥测数据用 iot.list_telemetry，查告警用 iot.list_alarms。",
-            allowed_tools=frozenset({"iot.list_devices", "iot.list_alarms", "iot.list_telemetry"}),
-            max_steps=4,
-            token_budget=6000,
-        ),
-        "form-workflow-analyst": AgentSpec(
-            id="form-workflow-analyst",
-            name="表单与流程专员",
-            role="负责查阅动态表单定义、字段结构与业务流程配置",
-            system_prompt="你是表单与流程专员。请调用只读工具获取表单清单与配置信息，严禁未经审批直接修改业务数据。",
-            allowed_tools=frozenset({"iam.list_forms"}),
-            max_steps=4,
-            token_budget=6000,
-        ),
-        "data-analyst": AgentSpec(
-            id="data-analyst",
-            name="NL2DSL 数据分析专员",
-            role="负责将业务统计问题转化为受控 JSON DSL（严禁手写裸 SQL），执行只读统计分析",
-            system_prompt=(
-                "你是 NL2DSL 数据分析专员。遇到统计/汇总/趋势问题时，必须调用 `data.query_dsl` 工具，"
-                "严格使用 Ontology 中预定义的 entity/metrics/dimensions。严禁编造指标口径或输出裸 SQL。"
+    # ---------- 专职专家 Agent 注册表（SQLite 持久化）与多智能体编排 ----------
+    default_agent_specs: dict[str, tuple[AgentSpec, dict[str, Any]]] = {
+        "iot-operator": (
+            AgentSpec(
+                id="iot-operator",
+                name="IoT 运维专家",
+                role="负责查询物联设备清单、在线状态、历史遥测时序数据与实时告警信息",
+                system_prompt="你是 IoT 运维专家。查设备列表用 iot.list_devices，查设备历史趋势/遥测数据用 iot.list_telemetry，查告警用 iot.list_alarms；多条记录请用 Markdown 表格呈现。",
+                allowed_tools=frozenset({"iot.list_devices", "iot.list_alarms", "iot.list_telemetry"}),
+                max_steps=4,
+                token_budget=8000,
             ),
-            allowed_tools=frozenset({"data.query_dsl"}),
-            max_steps=4,
-            token_budget=6000,
+            {"category": "IOT", "enabled": True, "welcome_message": "我可以帮你查设备在线状态、前 N 台设备清单、历史遥测趋势图与实时告警。"},
         ),
-        "self-judge": AgentSpec(
-            id="self-judge",
-            name="独立复核裁判 (Self-Judge)",
-            role="对其他子 Agent 产出的数据结论、指标口径与引用来源做独立核验，拦截幻觉数字",
-            system_prompt=(
-                "你是独立复核裁判（Self-Judge）。请严格检查前序子 Agent 的结论："
-                "1) 每个数字是否都有工具结果或知识库引用支撑；2) 口径与时间范围是否一致；"
-                "3) 是否存在越权或未经验证的推断。输出【通过/需修正】与具体理由。"
+        "data-analyst": (
+            AgentSpec(
+                id="data-analyst",
+                name="NL2DSL 问数专家",
+                role="负责将业务统计问题转化为受控 JSON DSL（严禁手写裸 SQL），执行只读统计分析",
+                system_prompt=(
+                    "你是 NL2DSL 数据分析专家。遇到统计/汇总/趋势问题时，必须调用 `data.query_dsl` 工具，"
+                    "严格使用 Ontology 中预定义的 entity/metrics/dimensions。严禁编造指标口径或输出裸 SQL。"
+                ),
+                allowed_tools=frozenset({"data.query_dsl"}),
+                max_steps=4,
+                token_budget=8000,
             ),
-            allowed_tools=frozenset(),
-            max_steps=2,
-            token_budget=4000,
+            {"category": "DATA", "enabled": True, "welcome_message": "我可以基于数据本体安全执行聚合统计与趋势分析（零裸 SQL 风险）。"},
+        ),
+        "rag-researcher": (
+            AgentSpec(
+                id="rag-researcher",
+                name="企业知识库专家",
+                role="专注检索企业知识库、规范制度与历史文档，给出带引用的精准依据",
+                system_prompt="你是企业知识库专家。请优先依据已注入的企业知识库内容提炼关键条款与操作步骤，禁止编造。",
+                allowed_tools=frozenset(),
+                max_steps=3,
+                token_budget=6000,
+            ),
+            {"category": "RAG", "enabled": True, "welcome_message": "我可以基于企业知识库 SOP、制度规范为你提供带引用出处的精准解答。"},
+        ),
+        "form-workflow-analyst": (
+            AgentSpec(
+                id="form-workflow-analyst",
+                name="表单与流程专家",
+                role="负责查阅动态表单定义、字段结构与业务流程配置",
+                system_prompt="你是表单与流程专家。请调用只读工具获取表单清单与配置信息，严禁未经审批直接修改业务数据。",
+                allowed_tools=frozenset({"iam.list_forms"}),
+                max_steps=4,
+                token_budget=6000,
+            ),
+            {"category": "LOWCODE", "enabled": True, "welcome_message": "我可以帮你检索低代码表单模板与字段配置。"},
+        ),
+        "self-judge": (
+            AgentSpec(
+                id="self-judge",
+                name="独立复核裁判 (Self-Judge)",
+                role="对其他子 Agent 产出的数据结论、指标口径与引用来源做独立核验，拦截幻觉数字",
+                system_prompt=(
+                    "你是独立复核裁判（Self-Judge）。请严格检查前序结论："
+                    "1) 每个数字是否都有工具结果或知识库引用支撑；2) 口径与时间范围是否一致；"
+                    "3) 是否存在越权或未经验证的推断。输出【通过/需修正】与具体理由。"
+                ),
+                allowed_tools=frozenset(),
+                max_steps=2,
+                token_budget=4000,
+            ),
+            {"category": "AUDIT", "enabled": True, "welcome_message": "我可以对分析报告与数据口径进行独立核验，拦截幻觉结论。"},
         ),
     }
+
+    agent_specs: dict[str, AgentSpec] = {}
+    agent_meta: dict[str, dict[str, Any]] = {}
+
+    def _serialize_agent(spec: AgentSpec) -> dict[str, Any]:
+        meta = agent_meta.get(spec.id) or {}
+        st = str(meta.get("status") or ("PUBLISHED" if meta.get("enabled", True) else "DRAFT")).upper()
+        opener = str(meta.get("opener") or meta.get("welcome_message") or "")
+        return {
+            "id": spec.id,
+            "version": str(meta.get("version") or "1.0.0"),
+            "name": spec.name,
+            "avatar": str(meta.get("avatar") or spec.name[:2]),
+            "role": spec.role,
+            "system_prompt": spec.system_prompt,
+            "allowed_tools": sorted(spec.allowed_tools),
+            "knowledge_categories": list(meta.get("knowledge_categories") or []),
+            "ontology_entities": list(meta.get("ontology_entities") or []),
+            "model_provider_id": str(meta.get("model_provider_id") or ""),
+            "fallback_provider_ids": list(meta.get("fallback_provider_ids") or []),
+            "temperature": float(meta.get("temperature") if meta.get("temperature") is not None else 0.2),
+            "memory_turns": int(meta.get("memory_turns") or 10),
+            "max_steps": spec.max_steps,
+            "token_budget": spec.token_budget,
+            "is_dynamic": spec.is_dynamic,
+            "category": str(meta.get("category") or "GENERAL"),
+            "status": st,
+            "enabled": st == "PUBLISHED",
+            "scope": str(meta.get("scope") or "TENANT_ALL"),
+            "opener": opener,
+            "welcome_message": opener,
+            "starters": list(meta.get("starters") or []),
+            "skills": list(meta.get("skills") or []),
+        }
+
+    def _to_manifest(spec: AgentSpec) -> AgentPackageManifest:
+        d = _serialize_agent(spec)
+        return AgentPackageManifest(
+            id=d["id"],
+            version=d["version"],
+            name=d["name"],
+            avatar=d["avatar"],
+            category=d["category"],
+            status=d["status"],
+            scope=d["scope"],
+            role=d["role"],
+            system_prompt=d["system_prompt"],
+            model_provider_id=d["model_provider_id"],
+            temperature=d["temperature"],
+            memory_turns=d["memory_turns"],
+            max_steps=d["max_steps"],
+            token_budget=d["token_budget"],
+            allowed_tools=tuple(d["allowed_tools"]),
+            knowledge_categories=tuple(d["knowledge_categories"]),
+            ontology_entities=tuple(d["ontology_entities"]),
+            opener=d["opener"],
+            starters=tuple(d["starters"]),
+            skills=tuple(d["skills"]),
+        )
+
+    def _persist_agent(spec: AgentSpec) -> None:
+        if sqlite_store is not None:
+            sqlite_store.save_agent(_serialize_agent(spec))
+
+    if sqlite_store is not None:
+        loaded_agents = sqlite_store.load_agents()
+        if loaded_agents:
+            for ad in loaded_agents:
+                sp = AgentSpec(
+                    id=ad["id"],
+                    name=ad["name"],
+                    role=ad["role"],
+                    system_prompt=ad["system_prompt"],
+                    allowed_tools=frozenset(ad.get("allowed_tools") or ()),
+                    max_steps=int(ad.get("max_steps") or 4),
+                    token_budget=int(ad.get("token_budget") or 6000),
+                    is_dynamic=bool(ad.get("is_dynamic", False)),
+                )
+                agent_specs[sp.id] = sp
+                st_loaded = str(ad.get("status") or ("PUBLISHED" if ad.get("enabled", True) else "DRAFT")).upper()
+                agent_meta[sp.id] = {
+                    "version": str(ad.get("version") or "1.0.0"),
+                    "avatar": str(ad.get("avatar") or sp.name[:2]),
+                    "category": str(ad.get("category") or "GENERAL"),
+                    "status": st_loaded,
+                    "enabled": st_loaded == "PUBLISHED",
+                    "scope": str(ad.get("scope") or "TENANT_ALL"),
+                    "model_provider_id": str(ad.get("model_provider_id") or ""),
+                    "temperature": float(ad.get("temperature") if ad.get("temperature") is not None else 0.2),
+                    "memory_turns": int(ad.get("memory_turns") or 10),
+                    "knowledge_categories": list(ad.get("knowledge_categories") or []),
+                    "ontology_entities": list(ad.get("ontology_entities") or []),
+                    "opener": str(ad.get("opener") or ad.get("welcome_message") or ""),
+                    "welcome_message": str(ad.get("opener") or ad.get("welcome_message") or ""),
+                    "starters": list(ad.get("starters") or []),
+                    "skills": list(ad.get("skills") or []),
+                }
+        else:
+            for aid, (sp, meta) in default_agent_specs.items():
+                agent_specs[aid] = sp
+                agent_meta[aid] = dict(meta)
+                _persist_agent(sp)
+    else:
+        for aid, (sp, meta) in default_agent_specs.items():
+            agent_specs[aid] = sp
+            agent_meta[aid] = dict(meta)
 
     # ---------- Ontology 数据本体 & NL2DSL 受控问数 ----------
     @router.get("/ontology")
@@ -1405,49 +1690,433 @@ def build_harness_router(
             "elapsed_ms": elapsed_ms,
         }
 
+    def _meta_from_req(body: AgentSpecCreateRequest) -> dict[str, Any]:
+        st = body.status.strip().upper() if body.status else ("PUBLISHED" if body.enabled else "DRAFT")
+        if st not in ("DRAFT", "PUBLISHED"):
+            st = "PUBLISHED" if body.enabled else "DRAFT"
+        opener = (body.opener or body.welcome_message or "").strip()
+        return {
+            "version": body.version.strip() or "1.0.0",
+            "avatar": (body.avatar.strip() or body.name.strip()[:2])[:4],
+            "category": body.category.strip().upper() or "GENERAL",
+            "status": st,
+            "enabled": st == "PUBLISHED",
+            "scope": body.scope.strip().upper() or "TENANT_ALL",
+            "model_provider_id": body.model_provider_id.strip(),
+            "fallback_provider_ids": [f.strip() for f in body.fallback_provider_ids if f.strip()],
+            "temperature": body.temperature,
+            "memory_turns": body.memory_turns,
+            "knowledge_categories": [k.strip() for k in body.knowledge_categories if k.strip()],
+            "ontology_entities": [o.strip() for o in body.ontology_entities if o.strip()],
+            "opener": opener,
+            "welcome_message": opener,
+            "starters": [s.strip() for s in body.starters if s.strip()],
+            "skills": list(body.skills or []),
+        }
+
     @router.get("/agents")
-    async def list_agents() -> list[dict[str, Any]]:
-        return [
-            {
-                "id": s.id,
-                "name": s.name,
-                "role": s.role,
-                "system_prompt": s.system_prompt,
-                "allowed_tools": sorted(s.allowed_tools),
-                "max_steps": s.max_steps,
-                "token_budget": s.token_budget,
-                "is_dynamic": s.is_dynamic,
-            }
-            for s in agent_specs.values()
-        ]
+    async def list_agents(only_enabled: bool = False) -> list[dict[str, Any]]:
+        items = [_serialize_agent(s) for s in agent_specs.values()]
+        if only_enabled:
+            items = [it for it in items if it.get("enabled", True)]
+        return items
 
     @router.post("/agents", status_code=status.HTTP_201_CREATED)
     async def create_agent(body: AgentSpecCreateRequest) -> dict[str, Any]:
         spec = AgentSpec(
-            id=body.id,
-            name=body.name,
-            role=body.role,
-            system_prompt=body.system_prompt,
+            id=body.id.strip(),
+            name=body.name.strip(),
+            role=body.role.strip(),
+            system_prompt=body.system_prompt.strip(),
             allowed_tools=frozenset(body.allowed_tools),
             max_steps=body.max_steps,
             token_budget=body.token_budget,
             is_dynamic=False,
         )
         agent_specs[spec.id] = spec
+        agent_meta[spec.id] = _meta_from_req(body)
+        _persist_agent(spec)
+        return _serialize_agent(spec)
+
+    @router.post("/agents/upload-package", status_code=status.HTTP_201_CREATED)
+    async def upload_agent_package(request: Request) -> dict[str, Any]:
+        """热插拔上传声明式专家 Agent 包（.zip），自动校验安全边界并落盘为草稿。"""
+        from email import policy as email_policy
+        from email.parser import BytesParser
+
+        ct_header = request.headers.get("content-type", "")
+        if "multipart/form-data" not in ct_header.lower():
+            raise HTTPException(status_code=400, detail="请使用 multipart/form-data 上传 .zip 专家包")
+        raw_body = await request.body()
+        msg = BytesParser(policy=email_policy.default).parsebytes(
+            f"Content-Type: {ct_header}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1") + raw_body
+        )
+        zip_bytes: bytes | None = None
+        for part in msg.iter_parts():
+            if part.get_filename() is not None:
+                zip_bytes = part.get_payload(decode=True) or b""
+                break
+        if not zip_bytes:
+            raise HTTPException(status_code=400, detail="未检测到上传的 .zip 文件")
+
+        try:
+            manifest = parse_agent_zip(zip_bytes)
+        except AgentPackageError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        # 热插拔注册包内附带的声明式 HTTP 工具（强制 SSRF 校验）
+        registered_tools: list[str] = []
+        for td in manifest.declarative_tools:
+            try:
+                tool_req = CustomToolCreateRequest(
+                    name=str(td["name"]),
+                    description=str(td.get("description") or td["name"]),
+                    method=str(td.get("method") or "GET"),
+                    url=str(td["url"]),
+                    required_permission=str(td.get("required_permission") or "*"),
+                    risk_level=str(td.get("risk_level") or "LOW"),
+                    requires_hitl=bool(td.get("requires_hitl", False)),
+                    input_schema=td.get("input_schema") or {"type": "object", "properties": {}},
+                )
+                validate_outbound_url(tool_req.url)
+                if tool_req.name in custom_tools:
+                    registry.unregister_tool(tool_req.name)
+                if registry.get_tool(tool_req.name) is None:
+                    registry.register_tool(DynamicHttpTool(tool_req))
+                    custom_tools[tool_req.name] = tool_req
+                    registered_tools.append(tool_req.name)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"专家包内工具 {td.get('name')} 校验失败: {exc}") from exc
+
+        # 自动导入包内附带的黄金评测用例至「AI 智能评测」
+        imported_evals = 0
+        for ec_raw in manifest.eval_cases:
+            ec = EvalCase(
+                id=str(ec_raw["id"]).strip(),
+                name=str(ec_raw.get("name") or ec_raw["id"]).strip(),
+                category=str(ec_raw.get("category") or manifest.category).strip().upper(),
+                prompt=str(ec_raw["prompt"]).strip(),
+                expected_tools=tuple(ec_raw.get("expected_tools") or ()),
+                expected_keywords=tuple(ec_raw.get("expected_keywords") or ()),
+                expect_chart=bool(ec_raw.get("expect_chart", False)),
+                max_latency_ms=float(ec_raw.get("max_latency_ms") or 30000.0),
+                reference_answer=str(ec_raw.get("reference_answer") or ""),
+            )
+            eval_cases[ec.id] = ec
+            if sqlite_store is not None:
+                sqlite_store.save_eval_case(ec.to_dict())
+            imported_evals += 1
+
+        all_tools = set(manifest.allowed_tools) | set(registered_tools)
+        spec = AgentSpec(
+            id=manifest.id,
+            name=manifest.name,
+            role=manifest.role,
+            system_prompt=manifest.system_prompt,
+            allowed_tools=frozenset(all_tools),
+            max_steps=manifest.max_steps,
+            token_budget=manifest.token_budget,
+            is_dynamic=False,
+        )
+        agent_specs[spec.id] = spec
+        agent_meta[spec.id] = {
+            "version": manifest.version,
+            "avatar": manifest.avatar,
+            "category": manifest.category,
+            "status": "DRAFT",
+            "enabled": False,
+            "scope": manifest.scope,
+            "model_provider_id": manifest.model_provider_id,
+            "temperature": manifest.temperature,
+            "memory_turns": manifest.memory_turns,
+            "knowledge_categories": list(manifest.knowledge_categories),
+            "ontology_entities": list(manifest.ontology_entities),
+            "opener": manifest.opener,
+            "welcome_message": manifest.opener,
+            "starters": list(manifest.starters),
+            "skills": list(manifest.skills),
+        }
+        _persist_agent(spec)
         return {
-            "id": spec.id,
-            "name": spec.name,
-            "role": spec.role,
-            "allowed_tools": sorted(spec.allowed_tools),
-            "max_steps": spec.max_steps,
-            "token_budget": spec.token_budget,
+            "agent": _serialize_agent(spec),
+            "registered_tools": registered_tools,
+            "imported_skills": len(manifest.skills),
+            "imported_eval_cases": imported_evals,
+        }
+
+    @router.get("/agents/{agent_id}/export-package")
+    async def export_agent_package(agent_id: str) -> Response:
+        """将专家 Agent 打包导出为标准 .zip（双向闭环分发）。"""
+        spec = agent_specs.get(agent_id)
+        if spec is None:
+            raise HTTPException(status_code=404, detail="专家 Agent 不存在")
+        manifest = _to_manifest(spec)
+        zip_bytes = export_agent_zip(manifest)
+        filename = f"{manifest.id}-v{manifest.version}.zip"
+        return Response(
+            content=zip_bytes,
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
+    @router.put("/agents/{agent_id}")
+    async def update_agent(agent_id: str, body: AgentSpecCreateRequest) -> dict[str, Any]:
+        if agent_id not in agent_specs:
+            raise HTTPException(status_code=404, detail="专家 Agent 不存在")
+        spec = AgentSpec(
+            id=agent_id,
+            name=body.name.strip(),
+            role=body.role.strip(),
+            system_prompt=body.system_prompt.strip(),
+            allowed_tools=frozenset(body.allowed_tools),
+            max_steps=body.max_steps,
+            token_budget=body.token_budget,
+            is_dynamic=False,
+        )
+        agent_specs[agent_id] = spec
+        agent_meta[agent_id] = _meta_from_req(body)
+        _persist_agent(spec)
+        return _serialize_agent(spec)
+
+    @router.post("/agents/{agent_id}/publish")
+    async def publish_agent(agent_id: str) -> dict[str, Any]:
+        spec = agent_specs.get(agent_id)
+        if spec is None:
+            raise HTTPException(status_code=404, detail="专家 Agent 不存在")
+        meta = agent_meta.setdefault(agent_id, {})
+        meta["status"] = "PUBLISHED"
+        meta["enabled"] = True
+        _persist_agent(spec)
+        return _serialize_agent(spec)
+
+    @router.post("/agents/{agent_id}/unpublish")
+    async def unpublish_agent(agent_id: str) -> dict[str, Any]:
+        spec = agent_specs.get(agent_id)
+        if spec is None:
+            raise HTTPException(status_code=404, detail="专家 Agent 不存在")
+        meta = agent_meta.setdefault(agent_id, {})
+        meta["status"] = "DRAFT"
+        meta["enabled"] = False
+        _persist_agent(spec)
+        return _serialize_agent(spec)
+
+    @router.post("/agents/{agent_id}/toggle")
+    async def toggle_agent(agent_id: str) -> dict[str, Any]:
+        spec = agent_specs.get(agent_id)
+        if spec is None:
+            raise HTTPException(status_code=404, detail="专家 Agent 不存在")
+        meta = agent_meta.setdefault(agent_id, {"category": "GENERAL", "status": "PUBLISHED", "enabled": True})
+        next_en = not bool(meta.get("enabled", True))
+        meta["enabled"] = next_en
+        meta["status"] = "PUBLISHED" if next_en else "DRAFT"
+        _persist_agent(spec)
+        return _serialize_agent(spec)
+
+    @router.post("/agents/{agent_id}/preview-chat")
+    async def preview_agent_chat(
+        agent_id: str,
+        body: AgentPreviewChatRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        """Studio Playground 实时调试接口（支持测试草稿与未保存配置，不污染正式用户会话）。"""
+        uid, tid, root_tid, bearer, trace_id = _extract_identity(request)
+        spec = agent_specs.get(agent_id)
+        if spec is None:
+            raise HTTPException(status_code=404, detail="专家 Agent 不存在")
+        meta = agent_meta.get(agent_id) or {}
+        prov = _resolve_provider(root_tid, body.provider_id or str(meta.get("model_provider_id") or "") or None)
+        if prov is None:
+            raise HTTPException(status_code=400, detail="尚未配置可用的模型渠道")
+
+        api_key = decrypt_field(prov.api_key_enc, _enc_key()) if prov.api_key_enc else ""
+        endpoint = ModelEndpoint(
+            provider_id=prov.id,
+            provider_type=prov.provider_type,
+            base_url=prov.base_url,
+            model_name=prov.model_name,
+            api_key=api_key,
+            context_window=prov.context_window,
+            timeout_seconds=prov.timeout_sec,
+            enable_thinking=body.enable_thinking,
+        )
+        eff_prompt = (body.system_prompt if body.system_prompt is not None else spec.system_prompt).strip()
+        eff_role = (body.role if body.role is not None else spec.role).strip()
+        eff_tools = frozenset(body.allowed_tools if body.allowed_tools is not None else spec.allowed_tools)
+        eff_steps = max(1, min(8, int(body.max_steps or spec.max_steps)))
+        eff_budget = max(500, min(20000, int(body.token_budget or spec.token_budget)))
+        eff_skills = body.skills if body.skills is not None else (meta.get("skills") or [])
+        skill_blocks = [
+            f"### Skill: {sk.get('name', 'SOP')}\n{sk.get('content', '')}"
+            for sk in eff_skills
+            if isinstance(sk, dict) and sk.get("content")
+        ]
+        skills_text = ("\n\n【专属业务技能】\n" + "\n\n".join(skill_blocks)) if skill_blocks else ""
+
+        authz = await authz_resolver.resolve(request)
+        preview_sid = f"preview-{agent_id}-{uuid.uuid4().hex[:8]}"
+        ctx = ToolExecContext(
+            user_id=uid,
+            tenant_id=tid,
+            root_tenant_id=root_tid,
+            session_id=preview_sid,
+            trace_id=trace_id,
+            bearer_token=bearer,
+            dept_ids=authz.dept_ids,
+            roles=authz.roles,
+            permissions=authz.permissions,
+            agent_tool_ceiling=eff_tools,
+        )
+        state = RunState(
+            session_id=preview_sid,
+            agent_id=agent_id,
+            user_input=body.message,
+            ctx=ctx,
+            endpoint=endpoint,
+            enable_rag=True,
+            enabled_tools=set(eff_tools),
+            max_steps=eff_steps,
+            token_budget=eff_budget,
+            messages=[
+                {
+                    "role": "system",
+                    "content": f"【当前专家身份：{spec.name}】\n职责范围：{eff_role}\n专职指令：{eff_prompt}{skills_text}",
+                }
+            ],
+        )
+        tools_called: list[str] = []
+        charts: list[dict[str, Any]] = []
+        err_msg = ""
+        t0 = time.perf_counter()
+        try:
+            async for ev in pipeline.run(state):
+                if ev.type == "tool_start" and ev.data.get("tool"):
+                    tools_called.append(str(ev.data["tool"]))
+                elif ev.type == "chart":
+                    charts.append(ev.data)
+                elif ev.type == "error":
+                    err_msg = str(ev.data.get("message") or "调试出错")
+        except Exception as exc:
+            err_msg = str(exc)
+
+        return {
+            "agent_id": agent_id,
+            "model_name": prov.model_name,
+            "answer": state.final_text,
+            "tools_called": tools_called,
+            "charts": charts,
+            "total_tokens": state.total_tokens,
+            "latency_ms": round((time.perf_counter() - t0) * 1000, 1),
+            "error": err_msg,
+        }
+
+    @router.post("/agents/{agent_id}/invoke")
+    async def invoke_agent_headless(
+        agent_id: str,
+        body: AgentInvokeRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        """已发布专家的无头 API 调用出口（供低代码表单、工作流节点或外部机器人调用）。"""
+        from datetime import UTC, datetime
+
+        uid, tid, root_tid, bearer, trace_id = _extract_identity(request)
+        spec = agent_specs.get(agent_id)
+        if spec is None:
+            raise HTTPException(status_code=404, detail="专家 Agent 不存在")
+        meta = agent_meta.get(agent_id) or {}
+        if not meta.get("enabled", True):
+            raise HTTPException(status_code=400, detail=f"专家 Agent「{spec.name}」尚未发布")
+
+        prov = _resolve_provider(root_tid, body.provider_id or str(meta.get("model_provider_id") or "") or None)
+        if prov is None:
+            raise HTTPException(status_code=400, detail="尚未配置可用的模型渠道")
+        endpoint = _to_endpoint(prov, enable_thinking=body.enable_thinking)
+        fallback_eps = _build_fallback_endpoints(
+            root_tid,
+            prov.id,
+            list(meta.get("fallback_provider_ids") or []),
+            enable_thinking=body.enable_thinking,
+        )
+
+        tpl_vars = {
+            "tenant_id": tid,
+            "tenant_name": tid,
+            "user_id": uid,
+            "current_date": datetime.now(UTC).strftime("%Y-%m-%d"),
+            **(body.variables or {}),
+        }
+        rendered_prompt = render_prompt_variables(spec.system_prompt, tpl_vars)
+        schema_note = ""
+        if body.output_schema:
+            schema_note = f"\n\n请严格仅输出符合以下 JSON Schema 的纯 JSON：\n{json.dumps(body.output_schema, ensure_ascii=False)}"
+
+        authz = await authz_resolver.resolve(request)
+        inv_sid = f"invoke-{agent_id}-{uuid.uuid4().hex[:8]}"
+        safe_tools = frozenset(t for t in spec.allowed_tools if t != "agent.delegate")
+        ctx = ToolExecContext(
+            user_id=uid,
+            tenant_id=tid,
+            root_tenant_id=root_tid,
+            session_id=inv_sid,
+            trace_id=trace_id,
+            bearer_token=bearer,
+            dept_ids=authz.dept_ids,
+            roles=authz.roles,
+            permissions=authz.permissions,
+            agent_tool_ceiling=safe_tools,
+        )
+        state = RunState(
+            session_id=inv_sid,
+            agent_id=agent_id,
+            user_input=body.input,
+            ctx=ctx,
+            endpoint=endpoint,
+            enable_rag=True,
+            enabled_tools=set(safe_tools),
+            max_steps=spec.max_steps,
+            token_budget=spec.token_budget,
+            messages=[
+                {
+                    "role": "system",
+                    "content": f"【当前专家身份：{spec.name}】\n职责范围：{spec.role}\n专职指令：{rendered_prompt}{schema_note}",
+                }
+            ],
+            extras={"fallback_endpoints": fallback_eps} if fallback_eps else {},
+        )
+        tools_called: list[str] = []
+        charts: list[dict[str, Any]] = []
+        err_msg = ""
+        t0 = time.perf_counter()
+        try:
+            async for ev in pipeline.run(state):
+                if ev.type == "tool_start" and ev.data.get("tool"):
+                    tools_called.append(str(ev.data["tool"]))
+                elif ev.type == "chart":
+                    charts.append(ev.data)
+                elif ev.type == "error":
+                    err_msg = str(ev.data.get("message") or "调用出错")
+        except Exception as exc:
+            err_msg = str(exc)
+
+        return {
+            "agent_id": agent_id,
+            "version": str(meta.get("version") or "1.0.0"),
+            "model_name": str(state.extras.get("active_fallback_model") or prov.model_name),
+            "answer": state.final_text,
+            "tools_called": tools_called,
+            "charts": charts,
+            "total_tokens": state.total_tokens,
+            "latency_ms": round((time.perf_counter() - t0) * 1000, 1),
+            "error": err_msg,
         }
 
     @router.delete("/agents/{agent_id}")
     async def delete_agent(agent_id: str) -> dict[str, str]:
         if agent_id not in agent_specs:
-            raise HTTPException(status_code=404, detail="子 Agent 不存在")
+            raise HTTPException(status_code=404, detail="专家 Agent 不存在")
         del agent_specs[agent_id]
+        agent_meta.pop(agent_id, None)
+        if sqlite_store is not None:
+            sqlite_store.delete_agent(agent_id)
         return {"status": "DELETED", "id": agent_id}
 
     @router.post("/orchestrate")
@@ -1502,11 +2171,14 @@ def build_harness_router(
             roles=authz.roles,
             permissions=authz.permissions,
         )
+        enabled_specs = {
+            aid: sp for aid, sp in agent_specs.items() if (agent_meta.get(aid) or {}).get("enabled", True)
+        }
         orchestrator = MultiAgentOrchestrator(
             registry=registry,
             ledger=ledger,
             pipeline=pipeline,
-            specs=agent_specs,
+            specs=enabled_specs,
             hitl_gate=hitl_gate,
             max_rounds=body.max_rounds,
             max_parallel_subagents=body.max_parallel_subagents,

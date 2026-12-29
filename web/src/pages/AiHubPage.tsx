@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { BookOpen, Database, FileCode2, History, Settings2, Wrench } from 'lucide-react';
+import { BookOpen, Bot, Database, FileCode2, History, Settings2, Wrench } from 'lucide-react';
+import { AiAgentsPanel } from '../components/ai/AiAgentsPanel';
 import { AiFormGenPanel } from '../components/ai/AiFormGenPanel';
 import { AiHistoryPanel } from '../components/ai/AiHistoryPanel';
 import { AiKnowledgePanel } from '../components/ai/AiKnowledgePanel';
@@ -12,7 +13,7 @@ import { AiToolsPanel } from '../components/ai/AiToolsPanel';
  * 普通用户对话请使用独立菜单「AI 智能助手」。
  */
 export const AiHubPage: React.FC = () => {
-  const [tab, setTab] = useState<'providers' | 'tools' | 'rag' | 'ontology' | 'formgen' | 'history'>('providers');
+  const [tab, setTab] = useState<'providers' | 'agents' | 'tools' | 'rag' | 'ontology' | 'formgen' | 'history'>('providers');
 
   return (
     <div className="space-y-4">
@@ -29,6 +30,16 @@ export const AiHubPage: React.FC = () => {
             >
               <Settings2 className="mr-1 inline h-3.5 w-3.5" />
               模型渠道
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-active={tab === 'agents'}
+              className="tian-seg-btn"
+              onClick={() => setTab('agents')}
+            >
+              <Bot className="mr-1 inline h-3.5 w-3.5" />
+              专家 Agent
             </button>
             <button
               type="button"
@@ -85,6 +96,7 @@ export const AiHubPage: React.FC = () => {
       </div>
 
       {tab === 'providers' && <AiProviderPanel />}
+      {tab === 'agents' && <AiAgentsPanel />}
       {tab === 'tools' && <AiToolsPanel />}
       {tab === 'rag' && <AiKnowledgePanel />}
       {tab === 'ontology' && <AiOntologyPanel />}

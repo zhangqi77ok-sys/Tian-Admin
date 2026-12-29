@@ -112,6 +112,14 @@ class SqliteSessionLedger:
             self._conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_eval_runs_created ON ai_eval_runs(created_at DESC)"
             )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS ai_agents (
+                    id TEXT PRIMARY KEY,
+                    payload_json TEXT NOT NULL
+                )
+                """
+            )
             self._conn.commit()
 
     # ---- SessionLedger Protocol ----
@@ -335,4 +343,24 @@ class SqliteSessionLedger:
                 "SELECT payload_json FROM ai_eval_runs ORDER BY created_at DESC LIMIT ?",
                 (int(limit),),
             ).fetchall()
+        return [json.loads(r["payload_json"]) for r in rows]
+
+    # ---- 专家 Agent 持久化 ----
+    def save_agent(self, agent_dict: dict[str, Any]) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO ai_agents(id, payload_json) VALUES (?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET payload_json = excluded.payload_json",
+                (agent_dict["id"], json.dumps(agent_dict, ensure_ascii=False)),
+            )
+            self._conn.commit()
+
+    def delete_agent(self, agent_id: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM ai_agents WHERE id = ?", (agent_id,))
+            self._conn.commit()
+
+    def load_agents(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT payload_json FROM ai_agents").fetchall()
         return [json.loads(r["payload_json"]) for r in rows]
