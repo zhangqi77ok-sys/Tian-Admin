@@ -47,4 +47,7 @@ test('isSafeInternalApiUrl allows internal gateway prefixes and blocks external/
   assert.equal(isSafeInternalApiUrl('http://169.254.169.254/latest/meta-data'), false);
   assert.equal(isSafeInternalApiUrl('//evil.com/steal'), false);
   assert.equal(isSafeInternalApiUrl('/iam-api/../etc/passwd'), false);
+  // 独立 form/workflow 服务已冻结待删（ADR 0001 阶段 B），v2 前缀不再放行
+  assert.equal(isSafeInternalApiUrl('/form-v2-api/api/v1/forms/definitions'), false);
+  assert.equal(isSafeInternalApiUrl('/workflow-v2-api/api/v1/workflows/tasks/todo'), false);
 });

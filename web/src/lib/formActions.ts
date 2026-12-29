@@ -101,5 +101,5 @@ export function isSafeInternalApiUrl(url: string): boolean {
   const trimmed = url.trim();
   if (!trimmed.startsWith('/')) return false;
   if (trimmed.startsWith('//') || trimmed.includes('..')) return false;
-  return /^\/(iam-api|iot-api|ai-api|scheduler-api|form-v2-api|workflow-v2-api)\//.test(trimmed);
+  return /^\/(iam-api|iot-api|ai-api|scheduler-api)\//.test(trimmed);
 }

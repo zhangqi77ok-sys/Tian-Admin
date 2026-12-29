@@ -1,9 +1,8 @@
-"""Unified zero-Docker local development launcher for Tian-Admin v2 microservices.
+"""本地开发启动器：零 Docker 单进程拉起 Tian-Admin 后端服务。
 
-Boots all 5 pure-Python v2 services in one asyncio process with a shared InMemoryEventBroker:
-  - iam-service       (:8001)
-  - form-service      (:8003)
-  - workflow-service  (:8004)
+表单与工作流是 IAM 内嵌版（ADR 0001），随 iam-service 一起启动，
+不再拉起独立 form/workflow 服务。同进程服务：
+  - iam-service       (:8001，含表单/工作流)
   - scheduler-service (:8005)
   - ai-service        (:8006)
 """
@@ -22,22 +21,17 @@ from typing import Any
 import uvicorn
 from ai_service.main import create_ai_app
 from fastapi import FastAPI
-from form_service.main import create_form_app
 from scheduler_service.main import create_scheduler_app
 from tian_auth_sdk.events import InMemoryEventBus
 from tian_auth_sdk.telemetry import InMemoryTraceStore, set_global_trace_exporter
-from tian_kernel.authz import InMemoryRebacProvider
 from tian_kernel.messaging import InMemoryEventBroker
-from workflow_service.main import create_workflow_app
 
 
 @dataclass
 class DevRuntime:
-    """In-process dev runtime holding all v2 FastAPI apps, shared broker, and demo metadata."""
+    """本地开发运行时：各服务 app、共享 broker 与演示元数据。"""
 
     iam_app: FastAPI
-    form_app: FastAPI
-    workflow_app: FastAPI
     scheduler_app: FastAPI
     ai_app: FastAPI
     trace_store: InMemoryTraceStore
@@ -74,19 +68,12 @@ async def build_dev_runtime(*, in_memory: bool = False) -> DevRuntime:
     iam_db_url = os.getenv(
         "IAM_DATABASE_URL", _default_sqlite_url("ehs_iam_catalog.db", in_memory=in_memory)
     )
-    form_db_url = os.getenv(
-        "FORM_DATABASE_URL", _default_sqlite_url("tian_form.db", in_memory=in_memory)
-    )
-    wf_db_url = os.getenv(
-        "WORKFLOW_DATABASE_URL", _default_sqlite_url("tian_workflow.db", in_memory=in_memory)
-    )
 
     settings = IAMSettings(database_url=iam_db_url)
     trace_store = InMemoryTraceStore()
     set_global_trace_exporter(trace_store)
     event_bus = InMemoryEventBus()
     kernel_broker = InMemoryEventBroker()
-    rebac = InMemoryRebacProvider()
 
     iam_app = create_iam_app(
         database_url=iam_db_url,
@@ -97,17 +84,6 @@ async def build_dev_runtime(*, in_memory: bool = False) -> DevRuntime:
     )
     await iam_app.state.db.init_schema()
 
-    form_app = create_form_app(
-        database_url=form_db_url,
-        broker=kernel_broker,
-        auto_create_schema=True,
-    )
-    workflow_app = create_workflow_app(
-        database_url=wf_db_url,
-        broker=kernel_broker,
-        rebac=rebac,
-        auto_create_schema=True,
-    )
     scheduler_app = create_scheduler_app(broker=kernel_broker)
     ai_app = create_ai_app(broker=kernel_broker)
 
@@ -121,8 +97,6 @@ async def build_dev_runtime(*, in_memory: bool = False) -> DevRuntime:
 
     return DevRuntime(
         iam_app=iam_app,
-        form_app=form_app,
-        workflow_app=workflow_app,
         scheduler_app=scheduler_app,
         ai_app=ai_app,
         trace_store=trace_store,
@@ -133,7 +107,7 @@ async def build_dev_runtime(*, in_memory: bool = False) -> DevRuntime:
 
 
 async def run_dev_servers() -> None:
-    """Boot all v2 backend services concurrently in one local process."""
+    """单进程并发拉起全部本地开发服务。"""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
     host = os.getenv("DEV_HOST", "127.0.0.1")
     in_memory = os.getenv("DEV_USE_MEMORY_DB", "0") == "1"
@@ -142,8 +116,6 @@ async def run_dev_servers() -> None:
 
     ports = {
         "iam": int(os.getenv("IAM_PORT", "8001")),
-        "form": int(os.getenv("FORM_PORT", "8003")),
-        "workflow": int(os.getenv("WORKFLOW_PORT", "8004")),
         "scheduler": int(os.getenv("SCHEDULER_PORT", "8005")),
         "ai": int(os.getenv("AI_PORT", "8006")),
     }
@@ -151,18 +123,12 @@ async def run_dev_servers() -> None:
     print("=" * 72)
     print("Tian-Admin v2 Microservices — Zero-Docker Local Dev Cluster")
     print(f"  iam-service       : http://{host}:{ports['iam']}  (docs: /docs)")
-    print(f"  form-service      : http://{host}:{ports['form']}  (docs: /docs)")
-    print(f"  workflow-service  : http://{host}:{ports['workflow']}  (docs: /docs)")
     print(f"  scheduler-service : http://{host}:{ports['scheduler']}  (docs: /docs)")
     print(f"  ai-service        : http://{host}:{ports['ai']}  (docs: /docs)")
     print("=" * 72)
 
     servers = [
         uvicorn.Server(uvicorn.Config(runtime.iam_app, host=host, port=ports["iam"], log_level="info")),
-        uvicorn.Server(uvicorn.Config(runtime.form_app, host=host, port=ports["form"], log_level="info")),
-        uvicorn.Server(
-            uvicorn.Config(runtime.workflow_app, host=host, port=ports["workflow"], log_level="info")
-        ),
         uvicorn.Server(
             uvicorn.Config(runtime.scheduler_app, host=host, port=ports["scheduler"], log_level="info")
         ),

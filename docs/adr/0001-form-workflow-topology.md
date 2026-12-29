@@ -41,7 +41,7 @@ Outbox。它们将来若需要，应作为 IAM 内模块/组件落地，而不�
 3. **分阶段删除**（每阶段独立合入、测试全绿）：
    - 阶段 A（本 ADR）：决策落档 + 守卫测试。
    - 阶段 B：摘除网关与前端白名单中的 v2 路由（nginx、APISIX、
-     `formActions.ts` 的安全 URL 白名单），`dev_server.py` 不再拉起两服务。
+     `formActions.ts` 的安全 URL 白名单），`dev_server.py` 不再拉起两服务。（已完成，2026-12-29）
    - 阶段 C：删除 `services/form-service`、`services/workflow-service`、
      Compose 的 v2-split 服务、workspace 成员与相关测试（下游 ctx 测试中
      针对独立服务的部分随之删除，IAM 版守卫测试保留）；README 与架构文档

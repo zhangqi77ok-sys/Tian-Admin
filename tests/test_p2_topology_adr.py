@@ -30,10 +30,7 @@ def test_frontend_only_calls_iam_embedded_form_workflow() -> None:
         if path.suffix not in {".ts", ".tsx"}:
             continue
         text = path.read_text(encoding="utf-8")
-        # formActions 的安全 URL 白名单是校验正则、不是调用，单独豁免该行
         for line in text.splitlines():
-            if "isSafeInternalApiUrl" in line or "iam-api|iot-api" in line:
-                continue
             if "/form-v2-api" in line or "/workflow-v2-api" in line:
                 offenders.append(f"{path.relative_to(ROOT)}: {line.strip()}")
     assert not offenders, "前端出现独立服务直连：\n" + "\n".join(offenders)
@@ -46,3 +43,14 @@ def test_standalone_services_stay_behind_v2_split_profile() -> None:
         block = re.search(rf"^  {service}:\n(.*?)(?=^  \S|\Z)", compose, re.M | re.S)
         assert block, f"Compose 缺 {service}（删除时同步改本测试与 ADR）"
         assert 'profiles: ["v2-split"]' in block.group(1), f"{service} 已进入默认启动"
+
+
+def test_gateway_and_dev_server_have_no_v2_routes() -> None:
+    """阶段 B：网关、前端白名单与本地启动器不再接独立服务的 v2 路由。"""
+    for rel in ("web/nginx.conf", "ops/apisix/apisix.yaml", "web/src/lib/formActions.ts"):
+        text = (ROOT / rel).read_text(encoding="utf-8")
+        assert "form-v2-api" not in text, f"{rel} 仍有 form-v2-api 路由"
+        assert "workflow-v2-api" not in text, f"{rel} 仍有 workflow-v2-api 路由"
+    dev_server = (ROOT / "scripts" / "dev_server.py").read_text(encoding="utf-8")
+    assert "form_service" not in dev_server, "dev_server 仍拉起独立 form-service"
+    assert "workflow_service" not in dev_server, "dev_server 仍拉起独立 workflow-service"
