@@ -275,8 +275,8 @@ services:
       IAM_SERVICE_URL: http://iam-service:8001
       IOT_SERVICE_URL: http://iot-service:8002
       AI_DB_PATH: /app/data/ai/harness.db
-      HTTP_PROXY: ${AI_HTTP_PROXY:-http://host.docker.internal:7897}
-      HTTPS_PROXY: ${AI_HTTPS_PROXY:-http://host.docker.internal:7897}
+      HTTP_PROXY: ${AI_HTTP_PROXY:-}
+      HTTPS_PROXY: ${AI_HTTPS_PROXY:-}
       NO_PROXY: ${AI_NO_PROXY:-localhost,127.0.0.1,iam-service,iot-service,valkey,nats,postgres,pgbouncer}
       SERVICE_AUTH_REQUIRED: ${SERVICE_AUTH_REQUIRED:-true}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET_required_see_env_example}

@@ -1939,14 +1939,25 @@ def build_harness_router(
             timeout_seconds=prov.timeout_sec,
             enable_thinking=body.enable_thinking,
         )
-        eff_prompt = (body.system_prompt if body.system_prompt is not None else spec.system_prompt).strip()
+        from datetime import UTC, datetime
+
+        tpl_vars = {
+            "tenant_id": tid,
+            "tenant_name": tid,
+            "user_id": uid,
+            "current_date": datetime.now(UTC).strftime("%Y-%m-%d"),
+        }
+        eff_prompt = render_prompt_variables(
+            (body.system_prompt if body.system_prompt is not None else spec.system_prompt).strip(),
+            tpl_vars,
+        )
         eff_role = (body.role if body.role is not None else spec.role).strip()
         eff_tools = frozenset(body.allowed_tools if body.allowed_tools is not None else spec.allowed_tools)
         eff_steps = max(1, min(8, int(body.max_steps or spec.max_steps)))
         eff_budget = max(500, min(20000, int(body.token_budget or spec.token_budget)))
         eff_skills = body.skills if body.skills is not None else (meta.get("skills") or [])
         skill_blocks = [
-            f"### Skill: {sk.get('name', 'SOP')}\n{sk.get('content', '')}"
+            f"### Skill: {sk.get('name', 'SOP')}\n{render_prompt_variables(str(sk.get('content', '')), tpl_vars)}"
             for sk in eff_skills
             if isinstance(sk, dict) and sk.get("content")
         ]
