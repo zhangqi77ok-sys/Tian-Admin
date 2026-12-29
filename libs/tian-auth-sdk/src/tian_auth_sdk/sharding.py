@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engin
 from sqlalchemy.pool import StaticPool
 
 from tian_auth_sdk.context import get_tenant_context
+from tian_auth_sdk.pool import pool_kwargs
 from tian_auth_sdk.rls import attach_pg_rls_listener
 
 
@@ -33,7 +34,7 @@ class ShardConfig(BaseModel):
     primary_url: str
     replica_url: str | None = None
     pool_size: int = 10
-    max_overflow: int = 20
+    max_overflow: int = 10
     echo: bool = False
     enable_rls: bool = True
 
@@ -106,9 +107,10 @@ def _create_engine_for_url(
         if ":memory:" in url or url.rstrip("/") in ("sqlite+aiosqlite:", "sqlite+aiosqlite://"):
             kwargs["poolclass"] = StaticPool
     else:
+        # 超时/回收/pre_ping 走统一口径，池大小可由分片配置覆盖。
+        kwargs.update(pool_kwargs(url))
         kwargs["pool_size"] = pool_size
         kwargs["max_overflow"] = max_overflow
-        kwargs["pool_pre_ping"] = True
 
     engine = create_async_engine(url, **kwargs)
     if enable_rls:
@@ -144,7 +146,7 @@ class AsyncShardRouter:
         replica_url: str | None = None,
         *,
         pool_size: int = 10,
-        max_overflow: int = 20,
+        max_overflow: int = 10,
         echo: bool = False,
         enable_rls: bool | None = None,
     ) -> ShardConfig:

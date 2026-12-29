@@ -181,7 +181,7 @@ services:
     restart: unless-stopped
     command: ["uvicorn", "form_service.asgi:app", "--host", "0.0.0.0", "--port", "8003"]
     environment:
-      FORM_DATABASE_URL: postgresql+asyncpg://${APP_DB_USER:-tian_app}:${APP_DB_PASSWORD:?APP_DB_PASSWORD_required_see_env_example}@postgres:5432/tian_form_db
+      FORM_DATABASE_URL: postgresql+asyncpg://${APP_DB_USER:-tian_app}:${APP_DB_PASSWORD:?APP_DB_PASSWORD_required_see_env_example}@pgbouncer:5432/tian_form_db
       AUTO_CREATE_SCHEMA: "true"
       NATS_URL: nats://nats:4222
       SERVICE_AUTH_REQUIRED: ${SERVICE_AUTH_REQUIRED:-true}
@@ -194,6 +194,8 @@ services:
         condition: service_completed_successfully
       postgres:
         condition: service_healthy
+      pgbouncer:
+        condition: service_started
       nats:
         condition: service_healthy
     healthcheck:
@@ -211,7 +213,7 @@ services:
     restart: unless-stopped
     command: ["uvicorn", "workflow_service.asgi:app", "--host", "0.0.0.0", "--port", "8004"]
     environment:
-      WORKFLOW_DATABASE_URL: postgresql+asyncpg://${APP_DB_USER:-tian_app}:${APP_DB_PASSWORD:?APP_DB_PASSWORD_required_see_env_example}@postgres:5432/tian_workflow_db
+      WORKFLOW_DATABASE_URL: postgresql+asyncpg://${APP_DB_USER:-tian_app}:${APP_DB_PASSWORD:?APP_DB_PASSWORD_required_see_env_example}@pgbouncer:5432/tian_workflow_db
       AUTO_CREATE_SCHEMA: "true"
       NATS_URL: nats://nats:4222
       SERVICE_AUTH_REQUIRED: ${SERVICE_AUTH_REQUIRED:-true}
@@ -224,6 +226,8 @@ services:
         condition: service_completed_successfully
       postgres:
         condition: service_healthy
+      pgbouncer:
+        condition: service_started
       nats:
         condition: service_healthy
     healthcheck:

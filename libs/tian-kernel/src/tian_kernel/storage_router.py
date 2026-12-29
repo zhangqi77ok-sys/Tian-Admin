@@ -10,6 +10,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from tian_auth_sdk.context import TenantContext, get_tenant_context, tenant_context_scope
+from tian_auth_sdk.pool import pool_kwargs
 from tian_auth_sdk.rls import attach_pg_rls_listener
 from tian_contracts.storage import IsolationMode, MigrationState, TenantStoragePolicy
 
@@ -56,9 +57,8 @@ class DynamicEngineRegistry:
             raise KeyError(
                 f"No AsyncEngine registered for shard_key={shard_key!r} and no database_url supplied."
             )
-        engine_kwargs: dict[str, Any] = {"pool_pre_ping": True}
-        if not database_url.startswith("sqlite"):
-            engine_kwargs.update({"pool_size": 10, "max_overflow": 20, "pool_recycle": 1800})
+        # 连接池统一口径（SQLite 返回空，不传 QueuePool 参数）。
+        engine_kwargs: dict[str, Any] = dict(pool_kwargs(database_url))
         engine = create_async_engine(database_url, **engine_kwargs)
         attach_pg_rls_listener(engine)
         self._engines[shard_key] = engine

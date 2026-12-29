@@ -19,6 +19,7 @@ from sqlalchemy import desc, func, insert, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from tian_auth_sdk.governance import install_service_governance
 from tian_auth_sdk.context import ActorType
+from tian_auth_sdk.pool import pool_kwargs
 from tian_auth_sdk.service_auth import (
     enforce_ctx_identity,
     install_service_auth,
@@ -377,13 +378,9 @@ DATABASE_URL = os.getenv(
     "postgresql+asyncpg://ehs@postgres:5432/tian_iot_db",
 )
 
-engine = create_async_engine(
-    DATABASE_URL,
-    pool_pre_ping=True,
-    pool_size=25,
-    max_overflow=35,
-    pool_timeout=30,
-)
+# 连接池统一口径：此前 25+35=60 超过 PgBouncer 每库池 40，
+# 多出的连接只会排队等超时；现单进程上限 20 与其对齐。
+engine = create_async_engine(DATABASE_URL, **pool_kwargs(DATABASE_URL))
 SessionLocal = async_sessionmaker(engine, expire_on_commit=False)
 
 

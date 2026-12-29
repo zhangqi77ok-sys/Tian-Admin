@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 from sqlalchemy.pool import StaticPool
+from tian_auth_sdk.pool import pool_kwargs
 from tian_auth_sdk.rls import attach_pg_rls_listener, system_bypass_scope
 
 from iam_service.models.base import IAMBase
@@ -35,7 +36,8 @@ class IAMDatabase:
 
     @classmethod
     def from_url(cls, database_url: str, *, echo: bool = False) -> IAMDatabase:
-        kwargs: dict[str, object] = {"echo": echo, "future": True}
+        # 连接池统一口径（与 PgBouncer 每库池对齐），SQLite 返回空。
+        kwargs: dict[str, object] = {"echo": echo, "future": True, **pool_kwargs(database_url)}
         if database_url.startswith("sqlite"):
             kwargs["connect_args"] = {"check_same_thread": False}
             if ":memory:" in database_url or database_url.rstrip("/") in (

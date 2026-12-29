@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import asc, desc, func, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from tian_auth_sdk.context import ActorType, TenantContext
+from tian_auth_sdk.pool import pool_kwargs
 from tian_auth_sdk.rls import attach_pg_rls_listener, system_bypass_scope
 from tian_auth_sdk.service_auth import enforce_ctx_identity, install_service_auth
 from tian_contracts.events import DomainEventEnvelope, EventSubjects
@@ -127,7 +128,7 @@ def create_form_app(
             "FORM_DATABASE_URL",
             "postgresql+asyncpg://ehs@pgbouncer:6432/tian_form_db",
         )
-        default_engine = engine or create_async_engine(url, pool_pre_ping=True)
+        default_engine = engine or create_async_engine(url, **pool_kwargs(url))
         reg = DynamicEngineRegistry(default_engine=default_engine)
         storage_router = StorageTopologyRouter(reg)
 

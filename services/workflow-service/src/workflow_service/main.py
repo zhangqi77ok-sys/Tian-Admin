@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from tian_auth_sdk.context import ActorType, TenantContext, get_tenant_context, tenant_context_scope
+from tian_auth_sdk.pool import pool_kwargs
 from tian_auth_sdk.rls import attach_pg_rls_listener, system_bypass_scope
 from tian_auth_sdk.service_auth import (
     enforce_ctx_identity,
@@ -82,7 +83,7 @@ def create_workflow_app(
         "WORKFLOW_DATABASE_URL",
         "postgresql+asyncpg://ehs@pgbouncer:6432/tian_workflow_db",
     )
-    db_engine = engine or create_async_engine(url, pool_pre_ping=True)
+    db_engine = engine or create_async_engine(url, **pool_kwargs(url))
     attach_pg_rls_listener(db_engine)
     session_factory = async_sessionmaker(db_engine, expire_on_commit=False)
     event_broker: EventBroker = broker or build_event_broker()
