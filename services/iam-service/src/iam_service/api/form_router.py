@@ -363,6 +363,9 @@ async def list_form_records(
     tenant_id: str | None = Query(default=None),
     form_key: str | None = Query(default=None),
     biz_status: str | None = Query(default=None),
+    # 单据随业务量无限增长，默认有界分页（与审计/文件列表口径一致）
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
 ) -> list[FormRecordOut]:
@@ -381,6 +384,7 @@ async def list_form_records(
         stmt = stmt.where(FormRecord.form_key == form_key)
     if biz_status:
         stmt = stmt.where(FormRecord.biz_status == biz_status)
+    stmt = stmt.limit(limit).offset(offset)
     rows = list((await session.execute(stmt)).scalars().all())
     return [_rec_to_out(r) for r in rows]
 

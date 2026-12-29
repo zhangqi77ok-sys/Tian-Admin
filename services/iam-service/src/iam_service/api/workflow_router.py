@@ -720,56 +720,76 @@ async def start_workflow_instance(
     return await _build_instance_out(session, inst)
 
 
-async def _build_instance_out(session: AsyncSession, inst: WfInstance) -> WfInstanceOut:
+async def _build_instances_out(
+    session: AsyncSession, instances: list[WfInstance]
+) -> list[WfInstanceOut]:
+    """批量组装实例输出：任务与处理人姓名各一次查询，避免逐条 2N+1。"""
+    if not instances:
+        return []
     tasks = list(
         (
             await session.execute(
-                select(WfTask).where(WfTask.instance_id == inst.id).order_by(WfTask.created_at.asc())
+                select(WfTask)
+                .where(WfTask.instance_id.in_([i.id for i in instances]))
+                .order_by(WfTask.created_at.asc())
             )
         )
         .scalars()
         .all()
     )
     names = await _user_name_map(session, {t.assignee_id for t in tasks})
-    return WfInstanceOut(
-        id=inst.id,
-        tenant_id=inst.tenant_id,
-        wf_def_id=inst.wf_def_id,
-        wf_key=inst.wf_key,
-        wf_version=inst.wf_version,
-        biz_type=inst.biz_type,
-        biz_id=inst.biz_id,
-        title=inst.title,
-        initiator_id=inst.initiator_id,
-        status=inst.status,
-        current_node_ids=list(inst.current_node_ids or []),
-        variables=dict(inst.variables or {}),
-        frozen_graph_dsl=dict(inst.frozen_graph_dsl or {}),
-        started_at=inst.started_at,
-        finished_at=inst.finished_at,
-        tasks=[
-            WfTaskOut(
-                id=t.id,
-                instance_id=t.instance_id,
-                node_id=t.node_id,
-                node_name=t.node_name,
-                assignee_id=t.assignee_id,
-                assignee_name=names.get(t.assignee_id),
-                approval_mode=t.approval_mode,
-                status=t.status,
-                action_comment=t.action_comment,
-                created_at=t.created_at,
-                completed_at=t.completed_at,
-            )
-            for t in tasks
-        ],
-    )
+    tasks_by_instance: dict[str, list[WfTask]] = {}
+    for t in tasks:
+        tasks_by_instance.setdefault(t.instance_id, []).append(t)
+    return [
+        WfInstanceOut(
+            id=inst.id,
+            tenant_id=inst.tenant_id,
+            wf_def_id=inst.wf_def_id,
+            wf_key=inst.wf_key,
+            wf_version=inst.wf_version,
+            biz_type=inst.biz_type,
+            biz_id=inst.biz_id,
+            title=inst.title,
+            initiator_id=inst.initiator_id,
+            status=inst.status,
+            current_node_ids=list(inst.current_node_ids or []),
+            variables=dict(inst.variables or {}),
+            frozen_graph_dsl=dict(inst.frozen_graph_dsl or {}),
+            started_at=inst.started_at,
+            finished_at=inst.finished_at,
+            tasks=[
+                WfTaskOut(
+                    id=t.id,
+                    instance_id=t.instance_id,
+                    node_id=t.node_id,
+                    node_name=t.node_name,
+                    assignee_id=t.assignee_id,
+                    assignee_name=names.get(t.assignee_id),
+                    approval_mode=t.approval_mode,
+                    status=t.status,
+                    action_comment=t.action_comment,
+                    created_at=t.created_at,
+                    completed_at=t.completed_at,
+                )
+                for t in tasks_by_instance.get(inst.id, [])
+            ],
+        )
+        for inst in instances
+    ]
+
+
+async def _build_instance_out(session: AsyncSession, inst: WfInstance) -> WfInstanceOut:
+    return (await _build_instances_out(session, [inst]))[0]
 
 
 @router.get("/instances", response_model=list[WfInstanceOut])
 async def list_wf_instances(
     tenant_id: str | None = Query(default=None),
     status_filter: str | None = Query(default=None, alias="status"),
+    # 实例随业务量无限增长，默认有界分页（与审计/文件列表口径一致）
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
 ) -> list[WfInstanceOut]:
@@ -786,8 +806,9 @@ async def list_wf_instances(
         stmt = stmt.where(WfInstance.tenant_id == tenant_id)
     if status_filter:
         stmt = stmt.where(WfInstance.status == status_filter)
+    stmt = stmt.limit(limit).offset(offset)
     rows = list((await session.execute(stmt)).scalars().all())
-    return [await _build_instance_out(session, i) for i in rows]
+    return await _build_instances_out(session, rows)
 
 
 @router.get("/instances/{instance_id}", response_model=WfInstanceOut)
@@ -809,6 +830,8 @@ async def _list_tasks_by_status(
     assignee_id: str | None,
     statuses: tuple[str, ...],
     ctx: TenantContext | None = None,
+    limit: int = 100,
+    offset: int = 0,
 ) -> list[WfTaskOut]:
     stmt = (
         select(WfTask, WfInstance)
@@ -824,6 +847,7 @@ async def _list_tasks_by_status(
         )
     elif assignee_id:
         stmt = stmt.where(WfTask.assignee_id == assignee_id)
+    stmt = stmt.limit(limit).offset(offset)
     rows = list((await session.execute(stmt)).all())
     names = await _user_name_map(session, {t.assignee_id for t, _ in rows})
     return [
@@ -852,22 +876,26 @@ async def _list_tasks_by_status(
 @router.get("/tasks/todo", response_model=list[WfTaskOut])
 async def list_todo_tasks(
     assignee_id: str | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
 ) -> list[WfTaskOut]:
     ensure_authenticated_or_dev(ctx)
-    return await _list_tasks_by_status(session, assignee_id, ("PENDING",), ctx)
+    return await _list_tasks_by_status(session, assignee_id, ("PENDING",), ctx, limit, offset)
 
 
 @router.get("/tasks/done", response_model=list[WfTaskOut])
 async def list_done_tasks(
     assignee_id: str | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
 ) -> list[WfTaskOut]:
     ensure_authenticated_or_dev(ctx)
     return await _list_tasks_by_status(
-        session, assignee_id, ("APPROVED", "REJECTED", "DELEGATED"), ctx
+        session, assignee_id, ("APPROVED", "REJECTED", "DELEGATED"), ctx, limit, offset
     )
 
 
