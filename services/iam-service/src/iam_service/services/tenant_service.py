@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from iam_service.config import IAMSettings
@@ -25,6 +25,7 @@ from iam_service.schemas.tenant import (
 from iam_service.security import is_path_within, sanitize_path_label
 from iam_service.services.audit_service import AuditService
 from iam_service.services.perm_version import bump_perm_versions
+from iam_service.services.subtree import subtree_condition
 
 
 def normalize_feature_flags(raw: list[str] | dict[str, bool] | None) -> list[str]:
@@ -188,28 +189,23 @@ class TenantService:
         active_only: bool = True,
         require_drilldown_enabled: bool = False,
     ) -> list[Tenant]:
-        """List all descendant tenants under tenant_id within the same root_tenant_id."""
+        """列出锚点租户的子树（同集团内），路径谓词下推 SQL 只返回子树行。"""
         anchor = await self.get_tenant(session, tenant_id)
-        stmt = select(Tenant).where(Tenant.root_tenant_id == anchor.root_tenant_id)
+        # 路径谓词走 (root_tenant_id, path) 复合索引，不再全集团加载后内存过滤
+        stmt = select(Tenant).where(
+            Tenant.root_tenant_id == anchor.root_tenant_id,
+            subtree_condition(Tenant.path, anchor.path),
+        )
         if active_only:
             stmt = stmt.where(Tenant.status == TenantStatus.ACTIVE.value)
+        if not include_self:
+            stmt = stmt.where(Tenant.id != anchor.id)
+        if require_drilldown_enabled:
+            stmt = stmt.where(
+                or_(Tenant.id == anchor.id, Tenant.allow_group_drilldown.is_(True))
+            )
         result = await session.execute(stmt.order_by(Tenant.depth.asc(), Tenant.path.asc()))
-        all_in_group = list(result.scalars().all())
-
-        descendants: list[Tenant] = []
-        for candidate in all_in_group:
-            if not is_path_within(candidate.path, anchor.path):
-                continue
-            if not include_self and candidate.id == anchor.id:
-                continue
-            if (
-                require_drilldown_enabled
-                and candidate.id != anchor.id
-                and not candidate.allow_group_drilldown
-            ):
-                continue
-            descendants.append(candidate)
-        return descendants
+        return list(result.scalars().all())
 
     async def verify_subtree_drilldown(
         self,

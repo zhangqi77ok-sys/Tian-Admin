@@ -28,12 +28,12 @@ from iam_service.schemas.org import (
 from iam_service.security import (
     ensure_utc,
     hash_password,
-    is_path_within,
     sanitize_path_label,
     utc_now,
 )
 from iam_service.services.audit_service import AuditService
 from iam_service.services.perm_version import bump_perm_versions
+from iam_service.services.subtree import any_subtree_condition
 
 
 def _parse_cert_expiry(raw: Any) -> datetime | None:
@@ -187,21 +187,35 @@ class OrgService:
         tenant_id: str,
         seed_dept_ids: list[str],
     ) -> list[str]:
-        """Resolve seed department IDs into all descendant department IDs within tenant_id."""
+        """把种子部门展开为其全部子孙部门 id，路径谓词下推 SQL 只返回子树行。"""
         cleaned_seeds = [d for d in seed_dept_ids if d]
         if not cleaned_seeds:
             return []
 
-        all_depts = await self.list_departments(session, tenant_id)
-        seed_paths = [d.dept_path for d in all_depts if d.id in set(cleaned_seeds)]
+        seed_paths = list(
+            (
+                await session.execute(
+                    select(Department.dept_path).where(
+                        Department.tenant_id == tenant_id,
+                        Department.id.in_(cleaned_seeds),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
         if not seed_paths:
             return sorted(set(cleaned_seeds))
 
-        resolved: set[str] = set(cleaned_seeds)
-        for dept in all_depts:
-            if any(is_path_within(dept.dept_path, prefix) for prefix in seed_paths):
-                resolved.add(dept.id)
-        return sorted(resolved)
+        subtree_ids = (
+            await session.execute(
+                select(Department.id).where(
+                    Department.tenant_id == tenant_id,
+                    any_subtree_condition(Department.dept_path, seed_paths),
+                )
+            )
+        ).scalars().all()
+        return sorted(set(cleaned_seeds) | set(subtree_ids))
 
     async def update_department(
         self,
@@ -409,21 +423,35 @@ class OrgService:
         tenant_id: str,
         seed_site_ids: list[str],
     ) -> list[str]:
-        """Resolve seed site grid IDs into all descendant safety site grid IDs within tenant_id."""
+        """把种子安全网格展开为其全部子孙网格 id，路径谓词下推 SQL 只返回子树行。"""
         cleaned_seeds = [s for s in seed_site_ids if s]
         if not cleaned_seeds:
             return []
 
-        all_sites = await self.list_site_grids(session, tenant_id)
-        seed_paths = [s.site_path for s in all_sites if s.id in set(cleaned_seeds)]
+        seed_paths = list(
+            (
+                await session.execute(
+                    select(SiteGrid.site_path).where(
+                        SiteGrid.tenant_id == tenant_id,
+                        SiteGrid.id.in_(cleaned_seeds),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
         if not seed_paths:
             return sorted(set(cleaned_seeds))
 
-        resolved: set[str] = set(cleaned_seeds)
-        for site in all_sites:
-            if any(is_path_within(site.site_path, prefix) for prefix in seed_paths):
-                resolved.add(site.id)
-        return sorted(resolved)
+        subtree_ids = (
+            await session.execute(
+                select(SiteGrid.id).where(
+                    SiteGrid.tenant_id == tenant_id,
+                    any_subtree_condition(SiteGrid.site_path, seed_paths),
+                )
+            )
+        ).scalars().all()
+        return sorted(set(cleaned_seeds) | set(subtree_ids))
 
     async def update_site_grid(
         self,
