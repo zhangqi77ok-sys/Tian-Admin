@@ -1,7 +1,10 @@
-"""RBAC Compiler (CompiledAuthzSnapshot), What-If Permission Simulator, and Role/Permission CRUD."""
+"""RBAC 编译器：授权快照（CompiledAuthzSnapshot）编译、权限模拟与角色/权限 CRUD。"""
 
 from __future__ import annotations
 
+import asyncio
+import time
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -126,7 +129,19 @@ def _check_delegation_certs(
 
 
 class RBACCompilerService:
-    """Manages Permissions/Roles and compiles CompiledAuthzSnapshot + What-If Simulator."""
+    """权限/角色管理与授权快照编译、权限模拟。
+
+    快照编译是每个管理端点守卫、菜单、登录与内部快照端点的
+    热路径（实测一次约 21 次查询），故在 compile_snapshot 入口
+    做进程内缓存：命中时只做 1 次 perm_version 校验查询，权限
+    变更 bump 版本后立即失效（跨进程同样成立，因为校验查库）；
+    未 bump 的变更（租户状态、代理/证书时间窗口到期等）由短
+    TTL 界定陈旧窗口；冷启动/过期单飞防击穿；返回值深拷贝，
+    调用方篡改不污染缓存。显式 now（模拟）与带未提交变更的
+    会话绕过缓存；平台超管快照不缓存——其 perm_version 键在
+    用户所属 root 而快照 root 是目标集团，版本校验对不上，
+    且超管守卫本就短路放行、编译频率低。
+    """
 
     def __init__(
         self,
@@ -134,11 +149,28 @@ class RBACCompilerService:
         org_service: OrgService,
         audit_service: AuditService,
         trace_exporter: TraceExporter | None = None,
+        *,
+        snapshot_cache_ttl_seconds: float = 10.0,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.tenants = tenant_service
         self.org = org_service
         self.audit = audit_service
         self.trace_exporter = trace_exporter
+        self._snapshot_cache_ttl_seconds = snapshot_cache_ttl_seconds
+        self._clock = clock
+        # (user_id, target_tenant_id) -> (快照, 过期时刻)
+        self._snapshot_cache: dict[tuple[str, str], tuple[CompiledAuthzSnapshot, float]] = {}
+        # 单飞锁及引用计数（引用归零即回收，避免锁表无界增长）
+        self._snapshot_locks: dict[tuple[str, str], list[Any]] = {}
+
+    def invalidate_snapshot_cache(self, user_id: str | None = None) -> None:
+        """失效快照缓存：指定用户只清该用户，否则全清。"""
+        if user_id is None:
+            self._snapshot_cache.clear()
+            return
+        for key in [k for k in self._snapshot_cache if k[0] == user_id]:
+            self._snapshot_cache.pop(key, None)
 
     # ---- Permission & Role Catalog CRUD ----
 
@@ -593,6 +625,9 @@ class RBACCompilerService:
         else:
             row.perm_version += 1
         await session.flush()
+        # 本进程快照缓存立即失效（事务若回滚也只是多一次重编译）；
+        # 其他进程靠命中时的 perm_version 查库校验失效。
+        self.invalidate_snapshot_cache(user_id)
         try:
             from tian_auth_sdk.revocation import get_revocation_store
 
@@ -763,6 +798,31 @@ class RBACCompilerService:
 
     # ---- Primary Snapshot Compiler ----
 
+    async def _get_valid_cached_snapshot(
+        self,
+        session: AsyncSession,
+        key: tuple[str, str],
+    ) -> CompiledAuthzSnapshot | None:
+        """取缓存快照：未过期且 perm_version 与库中一致才算命中。
+
+        版本校验只查 1 次库，是命中路径的全部成本；版本不一致
+        （权限已变更）或已过期则 evict 并返回 None 走重编译。
+        """
+        entry = self._snapshot_cache.get(key)
+        if entry is None:
+            return None
+        snapshot, expires_at = entry
+        if self._clock() >= expires_at:
+            self._snapshot_cache.pop(key, None)
+            return None
+        current_version = await self.get_perm_version(
+            session, snapshot.user_id, snapshot.root_tenant_id
+        )
+        if current_version != snapshot.perm_version:
+            self._snapshot_cache.pop(key, None)
+            return None
+        return snapshot.model_copy(deep=True)
+
     async def compile_snapshot(
         self,
         session: AsyncSession,
@@ -771,7 +831,7 @@ class RBACCompilerService:
         *,
         now: datetime | None = None,
     ) -> CompiledAuthzSnapshot:
-        """Compile a self-contained CompiledAuthzSnapshot for (user_id, target_tenant_id)."""
+        """为 (user_id, target_tenant_id) 编译自包含授权快照（带缓存，见类说明）。"""
         async with start_span(
             "rbac.compile_snapshot",
             service_name="iam-service",
@@ -779,19 +839,74 @@ class RBACCompilerService:
             exporter=self.trace_exporter,
             attributes={"user_id": user_id, "target_tenant_id": target_tenant_id},
         ) as span:
-            snapshot = await self._compile_snapshot_impl(
-                session, user_id, target_tenant_id, now=now
+            # 显式 now 是模拟语义、带未提交变更的会话可能读到未落库
+            # 状态，两者都绕过缓存且不回填。
+            session_dirty = bool(
+                getattr(session, "new", None)
+                or getattr(session, "dirty", None)
+                or getattr(session, "deleted", None)
             )
+            if now is not None or session_dirty:
+                snapshot = await self._compile_snapshot_impl(
+                    session, user_id, target_tenant_id, now=now
+                )
+                cache_hit = False
+            else:
+                key = (user_id, target_tenant_id)
+                cached = await self._get_valid_cached_snapshot(session, key)
+                if cached is not None:
+                    snapshot, cache_hit = cached, True
+                else:
+                    snapshot, cache_hit = await self._compile_snapshot_single_flight(
+                        session, key
+                    )
             span.set_attributes(
                 {
                     "perm_version": snapshot.perm_version,
                     "action_perms_count": len(snapshot.action_perms),
                     "db_shard_key": snapshot.db_shard_key,
                     "delegated_from_count": len(snapshot.delegated_from),
+                    "cache_hit": cache_hit,
                 }
             )
             span.set_db_shard_key(snapshot.db_shard_key)
             return snapshot
+
+    async def _compile_snapshot_single_flight(
+        self,
+        session: AsyncSession,
+        key: tuple[str, str],
+    ) -> tuple[CompiledAuthzSnapshot, bool]:
+        """同 key 并发冷启动只编译一次，其余等待后复用缓存。
+
+        编译抛错（用户停用等）不缓存，等待者依次重试——拒绝
+        路径不进缓存，避免把一次拒绝放大成 TTL 内的持续拒绝。
+        """
+        user_id, target_tenant_id = key
+        lock_entry = self._snapshot_locks.get(key)
+        if lock_entry is None:
+            lock_entry = [asyncio.Lock(), 0]
+            self._snapshot_locks[key] = lock_entry
+        lock_entry[1] += 1
+        try:
+            async with lock_entry[0]:
+                cached = await self._get_valid_cached_snapshot(session, key)
+                if cached is not None:
+                    return cached, True
+                snapshot = await self._compile_snapshot_impl(
+                    session, user_id, target_tenant_id
+                )
+                # 平台超管快照不缓存（原因见类说明）
+                if not snapshot.abac_facts.get("is_super_admin"):
+                    self._snapshot_cache[key] = (
+                        snapshot.model_copy(deep=True),
+                        self._clock() + self._snapshot_cache_ttl_seconds,
+                    )
+                return snapshot, False
+        finally:
+            lock_entry[1] -= 1
+            if lock_entry[1] <= 0 and self._snapshot_locks.get(key) is lock_entry:
+                self._snapshot_locks.pop(key, None)
 
     async def _compile_snapshot_impl(
         self,

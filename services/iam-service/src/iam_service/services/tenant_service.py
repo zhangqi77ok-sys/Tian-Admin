@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from iam_service.config import IAMSettings
@@ -16,7 +16,7 @@ from iam_service.models.base import new_id
 from iam_service.models.rbac import Role, RoleDataScope, RolePermission
 from iam_service.models.system import Menu, TenantMenu
 from iam_service.models.tenant import IsolationMode, Tenant, TenantStatus
-from iam_service.models.user import User, UserPermVersion
+from iam_service.models.user import User
 from iam_service.schemas.tenant import (
     RoleTemplatePushRequest,
     TenantCreate,
@@ -24,6 +24,7 @@ from iam_service.schemas.tenant import (
 )
 from iam_service.security import is_path_within, sanitize_path_label
 from iam_service.services.audit_service import AuditService
+from iam_service.services.perm_version import bump_perm_versions
 
 
 def normalize_feature_flags(raw: list[str] | dict[str, bool] | None) -> list[str]:
@@ -286,20 +287,13 @@ class TenantService:
 
         await session.flush()
 
-        # Bump perm_version for users under affected tenants so cached snapshots refresh immediately.
+        # 受影响租户下全部用户 bump perm_version，快照缓存立即失效
         user_ids_res = await session.execute(
             select(User.id).where(User.tenant_id.in_(affected_tenant_ids))
         )
-        user_ids = list(user_ids_res.scalars().all())
-        if user_ids:
-            await session.execute(
-                update(UserPermVersion)
-                .where(
-                    UserPermVersion.user_id.in_(user_ids),
-                    UserPermVersion.root_tenant_id == tenant.root_tenant_id,
-                )
-                .values(perm_version=UserPermVersion.perm_version + 1)
-            )
+        await bump_perm_versions(
+            session, list(user_ids_res.scalars().all()), tenant.root_tenant_id
+        )
 
         await self.audit.append_log(
             session,
@@ -570,20 +564,17 @@ class TenantService:
         tenant.feature_flags = derived_flags
         await session.flush()
 
-        # Bump perm_version for users in this tenant so downstream caches refresh
-        user_ids_res = await session.execute(
-            select(User.id).where(User.tenant_id == tenant.id)
+        # 菜单天花板作用于整个子树：子树全部用户 bump perm_version，
+        # 否则子租户用户的缓存快照会继续持有已被收回的权限。
+        subtree = await self.list_descendants(
+            session, tenant.id, include_self=True, active_only=False
         )
-        user_ids = list(user_ids_res.scalars().all())
-        if user_ids:
-            await session.execute(
-                update(UserPermVersion)
-                .where(
-                    UserPermVersion.user_id.in_(user_ids),
-                    UserPermVersion.root_tenant_id == tenant.root_tenant_id,
-                )
-                .values(perm_version=UserPermVersion.perm_version + 1)
-            )
+        user_ids_res = await session.execute(
+            select(User.id).where(User.tenant_id.in_([t.id for t in subtree]))
+        )
+        await bump_perm_versions(
+            session, list(user_ids_res.scalars().all()), tenant.root_tenant_id
+        )
 
         await self.audit.append_log(
             session,

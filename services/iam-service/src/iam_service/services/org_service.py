@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from tian_auth_sdk.token import blind_index_hmac, decrypt_field, encrypt_field
 
@@ -33,6 +33,7 @@ from iam_service.security import (
     utc_now,
 )
 from iam_service.services.audit_service import AuditService
+from iam_service.services.perm_version import bump_perm_versions
 
 
 def _parse_cert_expiry(raw: Any) -> datetime | None:
@@ -709,14 +710,7 @@ class OrgService:
         else:
             user.abac_certs = dict(payload.abac_certs)
 
-        await session.execute(
-            update(UserPermVersion)
-            .where(
-                UserPermVersion.user_id == user.id,
-                UserPermVersion.root_tenant_id == user.root_tenant_id,
-            )
-            .values(perm_version=UserPermVersion.perm_version + 1)
-        )
+        await bump_perm_versions(session, [user.id], user.root_tenant_id)
         await session.flush()
 
         await self.audit.append_log(
@@ -799,14 +793,7 @@ class OrgService:
                     if pid in valid_ids:
                         session.add(UserPosition(user_id=user.id, position_id=pid))
 
-        await session.execute(
-            update(UserPermVersion)
-            .where(
-                UserPermVersion.user_id == user.id,
-                UserPermVersion.root_tenant_id == user.root_tenant_id,
-            )
-            .values(perm_version=UserPermVersion.perm_version + 1)
-        )
+        await bump_perm_versions(session, [user.id], user.root_tenant_id)
         await session.flush()
 
         await self.audit.append_log(
