@@ -1,5 +1,10 @@
 # Tian-Admin Backend v2 Architecture Blueprint (Clean-Slate Pure Python)
 
+> 拓扑决策更新（2026-12-29）：表单/工作流以 IAM 内嵌版为唯一事实来源，
+> 独立 form-service/workflow-service 已冻结待删，见
+> [ADR 0001](adr/0001-form-workflow-topology.md)。本文的五服务拆分描述
+> 为历史蓝图，不再是演进方向。
+
 > Target Vision: **10,000+ Multi-Tenant (Parent-Child Hierarchy) · 1,000,000+ Users · 10,000,000+ Records/Day · Dynamic Forms · Complex Approval Workflows · Hot-Pluggable Microkernel · AI-Native · Distributed Cron & Hot-Reload Config**
 
 ---
