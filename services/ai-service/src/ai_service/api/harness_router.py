@@ -50,7 +50,7 @@ from ai_service.plugins.context_system import SystemInstructionProvider
 from ai_service.plugins.hooks_audit import InMemoryAuditHook
 from ai_service.plugins.tools_data_qa import DataQueryDslTool
 from ai_service.plugins.tools_delegate import AgentDelegateTool
-from ai_service.plugins.tools_iam import FormsBatchUpdateTool, IamListFormsTool
+from ai_service.plugins.tools_iam import FormsBatchUpdateTool, IamListFormsTool, IamListUsersTool
 from ai_service.plugins.tools_iot import IotListAlarmsTool, IotListDevicesTool, IotListTelemetryTool
 
 
@@ -441,6 +441,7 @@ def build_harness_router(
         .register_tool(IotListAlarmsTool())
         .register_tool(IotListTelemetryTool())
         .register_tool(IamListFormsTool())
+        .register_tool(IamListUsersTool())
         .register_tool(FormsBatchUpdateTool())
         .register_tool(DataQueryDslTool(nl2dsl_engine))
         .register_hook(audit_hook)

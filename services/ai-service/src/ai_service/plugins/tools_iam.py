@@ -17,6 +17,55 @@ def _forward_headers(ctx: ToolExecContext) -> dict[str, str]:
     return headers
 
 
+class IamListUsersTool:
+    """只读查询当前租户权限范围内的用户列表与总数（严格透传当前用户 Bearer JWT）。"""
+
+    name = "iam.list_users"
+    description = "查询当前租户权限范围内的平台用户列表与用户总数（统计「有多少用户 / 账号列表」时必须优先调用本工具）"
+    required_permission = "iam:user:read"
+    risk_level = "LOW"
+    requires_hitl = False
+    timeout_seconds = 10.0
+    input_schema: dict[str, Any] = {
+        "type": "object",
+        "properties": {
+            "keyword": {"type": "string", "description": "可选：用户名或显示名关键字"},
+        },
+    }
+
+    def __init__(self, base_url: str | None = None) -> None:
+        self._base_url = (base_url or os.getenv("IAM_SERVICE_URL", "http://iam-service:8001")).rstrip("/")
+
+    async def execute(self, args: dict[str, Any], ctx: ToolExecContext) -> dict[str, Any]:
+        headers = {"X-Trace-Id": ctx.trace_id}
+        if ctx.bearer_token:
+            headers["Authorization"] = f"Bearer {ctx.bearer_token}"
+        elif ctx.tenant_id:
+            headers["X-Tenant-Id"] = ctx.tenant_id
+        params: dict[str, Any] = {}
+        if args.get("keyword"):
+            params["keyword"] = str(args["keyword"]).strip()
+        async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+            resp = await client.get(f"{self._base_url}/api/v1/users", params=params, headers=headers)
+            if resp.status_code >= 400:
+                return {"error": f"iam-service 返回 {resp.status_code}", "detail": resp.text[:200]}
+            raw = resp.json()
+        items = raw.get("items", []) if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+        total = raw.get("total", len(items)) if isinstance(raw, dict) else len(items)
+        brief = [
+            {
+                "username": u.get("username"),
+                "display_name": u.get("display_name") or u.get("nickname") or u.get("username"),
+                "status": u.get("status"),
+                "is_superadmin": u.get("is_superadmin"),
+                "created_at": u.get("created_at"),
+            }
+            for u in items[:50]
+            if isinstance(u, dict)
+        ]
+        return {"total": total, "returned": len(brief), "items": brief}
+
+
 class IamListFormsTool:
     name = "forms.list_definitions"
     description = "查询当前租户可用的动态表单模板列表"

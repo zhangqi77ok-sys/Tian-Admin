@@ -35,6 +35,7 @@ _DEVICE_WORDS = ("设备", "终端", "传感器", "网关", "在线", "离线", 
 _ALARM_WORDS = ("告警", "报警", "异常", "超限", "故障", "预警")
 _STATS_WORDS = ("统计", "汇总", "总数", "数量", "多少", "占比", "排名", "排行", "分布", "分组", "平均")
 _FORM_WORDS = ("表单", "流程", "工单", "模板", "审批")
+_USER_WORDS = ("用户", "账号", "人员", "成员")
 _RAG_WORDS = ("标准", "规范", "制度", "sop", "手册", "怎么处理", "要求", "规程", "规定")
 
 
@@ -100,6 +101,7 @@ def analyze_semantic_intent(user_input: str) -> SemanticIntent:
     has_alarm = any(w in low for w in _ALARM_WORDS)
     has_stats = any(w in low for w in _STATS_WORDS)
     has_form = any(w in low for w in _FORM_WORDS)
+    has_user = any(w in low for w in _USER_WORDS)
     has_rag = any(w in low for w in _RAG_WORDS)
     # 「设备数据」这类口语既暗示设备清单，也暗示需要遥测时序趋势
     has_broad_device_data = has_device and ("数据" in text) and not has_alarm
@@ -128,7 +130,12 @@ def analyze_semantic_intent(user_input: str) -> SemanticIntent:
         ps = min(top_n, 50) if top_n is not None else 20
         hints.append(f"调用 `iot.list_alarms(page_size={ps})` 并**必须用 Markdown 表格**输出最近告警流水。")
 
-    if has_stats and not has_broad_device_data and not (has_device and top_n is not None):
+    if has_user:
+        intents.append("用户统计与清单")
+        tools.append("iam.list_users")
+        hints.append("查询用户数量或账号清单请优先调用 `iam.list_users`，并用 Markdown 表格展示结果。")
+
+    if has_stats and not has_user and not has_broad_device_data and not (has_device and top_n is not None):
         intents.append("指标统计(NL2DSL)")
         tools.append("data.query_dsl")
         hints.append("统计汇总类问题请优先使用 `data.query_dsl`。")
