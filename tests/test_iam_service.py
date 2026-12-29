@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pyotp
 import pytest
+from conftest import platform_admin_headers
 from iam_service.config import IAMSettings
 from iam_service.main import create_app
 from iam_service.models.audit import AuditLog
@@ -183,6 +184,7 @@ async def test_auth_flows_login_switch_refresh_kickout_mfa_contractor_and_apikey
         await client.post(
             "/api/v1/permissions",
             json={"code": "ehs:hazard:read", "service_name": "hazard-service"},
+            headers=platform_admin_headers(_make_iam_settings().internal_context_secret),
         )
     ).json()
     assert perm_r["code"] == "ehs:hazard:read"
@@ -413,6 +415,7 @@ async def test_governance_anti_escalation_static_sod_delegation_and_offboarding(
         await client.post(
             "/api/v1/permissions",
             json={"code": code, "service_name": "hazard-service", "package_feature_key": "hazard"},
+            headers=platform_admin_headers(_make_iam_settings().internal_context_secret),
         )
 
     role_junior = (
@@ -704,10 +707,12 @@ async def test_compiled_snapshot_whatif_simulator_and_audit_hash_chain_tamper_de
     await client.post(
         "/api/v1/permissions",
         json={"code": "ehs:hazard:read", "service_name": "hazard-service", "package_feature_key": "hazard"},
+        headers=platform_admin_headers(_make_iam_settings().internal_context_secret),
     )
     await client.post(
         "/api/v1/permissions",
         json={"code": "ehs:esg:export", "service_name": "esg-service", "package_feature_key": "esg_carbon"},
+        headers=platform_admin_headers(_make_iam_settings().internal_context_secret),
     )
 
     role = (

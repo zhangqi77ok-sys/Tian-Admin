@@ -6,7 +6,9 @@ import time
 
 import httpx
 import pytest
+from conftest import platform_admin_headers
 from fastapi import FastAPI
+from iam_service.config import IAMSettings
 from iam_service.main import create_app as create_iam_app
 from sqlalchemy.ext.asyncio import create_async_engine
 from tian_auth_sdk.context import ActorType, get_tenant_context
@@ -186,7 +188,11 @@ def test_openapi_ak_sk_hmac_anti_replay_ip_scope_and_oauth2() -> None:
 async def test_iam_open_platform_and_security_governance_endpoints() -> None:
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     iam_app = create_iam_app(engine=engine, auto_create_schema=True)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=iam_app), base_url="http://iam") as cli:
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=iam_app),
+        base_url="http://iam",
+        headers=platform_admin_headers(IAMSettings().internal_context_secret),
+    ) as cli:
         created = (
             await cli.post(
                 "/api/v1/platform/open-apps",

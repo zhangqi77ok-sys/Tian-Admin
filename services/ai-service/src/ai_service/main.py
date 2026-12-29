@@ -1,4 +1,7 @@
-"""ai-service 的 FastAPI 应用：模型网关、多租户 RAG、MCP 代理网关与 HITL。
+"""ai-service 的 FastAPI 应用：模型网关、MCP 代理网关与 HITL。
+
+知识库 RAG 只保留 harness 路由的 documents/search 一套，
+旧同路径双实现已删除，避免先注册者遮蔽后者。
 
 身份口径与下游服务一致：鉴权开启时租户/用户只认中间件注入的
 签名 ctx，请求体声称值仅作一致性核对，不一致一律 403，杜绝
@@ -7,8 +10,6 @@ AI 混淆代理人跨集团操作；显式关闭鉴权的本地开发保持兼�
 
 from __future__ import annotations
 
-import hashlib
-import math
 import os
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -26,7 +27,6 @@ from tian_contracts.ai import (
     McpToolCallResult,
     McpToolDefinition,
     ModelRouteSpec,
-    RagChunk,
     RiskLevel,
     TenantTokenQuota,
 )
@@ -66,55 +66,11 @@ AI_PLUGIN_MANIFEST = PluginManifest(
 )
 
 
-def _deterministic_embed(text: str, dims: int = 32) -> list[float]:
-    """Zero-dependency deterministic character-ngram vector embedding for local/test RAG similarity."""
-    vec = [0.0] * dims
-    cleaned = text.lower().strip()
-    if not cleaned:
-        return vec
-    tokens = cleaned.split()
-    grams: list[str] = list(tokens)
-    for tok in tokens:
-        for i in range(max(1, len(tok) - 2)):
-            grams.append(tok[i : i + 3])
-    for g in grams:
-        digest = hashlib.blake2b(g.encode("utf-8"), digest_size=4).digest()
-        idx = int.from_bytes(digest, "big") % dims
-        vec[idx] += 1.0
-    norm = math.sqrt(sum(v * v for v in vec)) or 1.0
-    return [v / norm for v in vec]
-
-
-def _cosine_similarity(a: list[float], b: list[float]) -> float:
-    if not a or not b or len(a) != len(b):
-        return 0.0
-    return sum(x * y for x, y in zip(a, b, strict=True))
-
-
 class CompletionRequest(BaseModel):
     tenant_id: str
     prompt: str = Field(min_length=1)
     model_route_id: str | None = None
     estimated_tokens: int = Field(default=256, ge=1)
-
-
-class RagIngestRequest(BaseModel):
-    tenant_id: str
-    root_tenant_id: str | None = None
-    source_type: str = "FORM_RECORD"
-    source_id: str
-    title: str = ""
-    content: str = Field(min_length=1)
-    allowed_dept_ids: list[str] = Field(default_factory=list)
-    allowed_roles: list[str] = Field(default_factory=list)
-
-
-class RagSearchRequest(BaseModel):
-    tenant_id: str
-    query: str = Field(min_length=1)
-    user_dept_ids: list[str] = Field(default_factory=list)
-    user_roles: list[str] = Field(default_factory=list)
-    top_k: int = Field(default=5, ge=1, le=20)
 
 
 class McpInvokeEnvelope(BaseModel):
@@ -194,7 +150,6 @@ def create_ai_app(
         ),
     }
     quotas: dict[str, TenantTokenQuota] = {}
-    rag_chunks: list[RagChunk] = []
     hitl_tickets: dict[str, HitlApprovalTicket] = {}
 
     tool_defs: dict[str, McpToolDefinition] = {
@@ -232,13 +187,6 @@ def create_ai_app(
             except Exception:
                 pass
 
-    async def _persist_chunk(ch: RagChunk) -> None:
-        if valkey_client is not None:
-            try:
-                await valkey_client.rpush("tian:ai:rag_chunks", ch.model_dump_json())
-            except Exception:
-                pass
-
     async def _persist_ticket(t: HitlApprovalTicket) -> None:
         if valkey_client is not None:
             try:
@@ -253,9 +201,6 @@ def create_ai_app(
                 raw_quotas = await valkey_client.hgetall("tian:ai:quotas")
                 for tid, raw in raw_quotas.items():
                     quotas[tid] = TenantTokenQuota.model_validate_json(raw)
-                raw_chunks = await valkey_client.lrange("tian:ai:rag_chunks", 0, -1)
-                for raw in raw_chunks:
-                    rag_chunks.append(RagChunk.model_validate_json(raw))
                 raw_tickets = await valkey_client.hgetall("tian:ai:hitl_tickets")
                 for tid, raw in raw_tickets.items():
                     hitl_tickets[tid] = HitlApprovalTicket.model_validate_json(raw)
@@ -279,7 +224,6 @@ def create_ai_app(
     install_service_auth(app)
     app.state.broker = event_broker
     app.state.quotas = quotas
-    app.state.rag_chunks = rag_chunks
     app.state.hitl_tickets = hitl_tickets
 
     async def _ready() -> bool:
@@ -340,74 +284,6 @@ def create_ai_app(
             "tokens_charged": body.estimated_tokens,
             "remaining_today": updated.daily_limit - updated.used_today,
             "reply": f"[{route.model_name}] Processed prompt ({len(body.prompt)} chars).",
-        }
-
-    @app.post("/api/v1/ai/rag/ingest", status_code=status.HTTP_201_CREATED)
-    async def rag_ingest(body: RagIngestRequest, request: Request) -> dict[str, Any]:
-        body.tenant_id, body.root_tenant_id, _ = _verified_identity(
-            request, tenant_id=body.tenant_id, root_tenant_id=body.root_tenant_id
-        )
-        chunk = RagChunk(
-            chunk_id=str(uuid.uuid4()),
-            tenant_id=body.tenant_id,
-            root_tenant_id=body.root_tenant_id or body.tenant_id,
-            source_type=body.source_type,
-            source_id=body.source_id,
-            title=body.title,
-            content=body.content,
-            allowed_dept_ids=body.allowed_dept_ids,
-            allowed_roles=body.allowed_roles,
-            embedding=_deterministic_embed(f"{body.title} {body.content}"),
-        )
-        rag_chunks.append(chunk)
-        await _persist_chunk(chunk)
-        return {"chunk_id": chunk.chunk_id, "tenant_id": chunk.tenant_id}
-
-    @app.post("/api/v1/ai/rag/search")
-    async def rag_search(body: RagSearchRequest, request: Request) -> dict[str, Any]:
-        """租户隔离的 RAG 检索：租户只认已验证 ctx，部门/角色做预过滤。"""
-        body.tenant_id, _, _ = _verified_identity(request, tenant_id=body.tenant_id)
-        resolved = await snapshot_resolver.resolve(
-            request,
-            claimed_dept_ids=body.user_dept_ids,
-            claimed_roles=body.user_roles,
-        )
-        q_vec = _deterministic_embed(body.query)
-        user_depts = set(resolved.dept_ids)
-        user_roles = set(resolved.roles)
-        is_super = "*" in resolved.permissions
-
-        scored: list[tuple[float, RagChunk]] = []
-        for ch in rag_chunks:
-            # 严格租户边界：绝不泄漏跨租户分片
-            if ch.tenant_id != body.tenant_id:
-                continue
-            if not is_super and ch.allowed_dept_ids and not (
-                user_depts & set(ch.allowed_dept_ids)
-            ):
-                continue
-            if not is_super and ch.allowed_roles and not (
-                user_roles & set(ch.allowed_roles)
-            ):
-                continue
-            score = _cosine_similarity(q_vec, ch.embedding)
-            scored.append((score, ch))
-
-        scored.sort(key=lambda item: item[0], reverse=True)
-        top = scored[: body.top_k]
-        return {
-            "tenant_id": body.tenant_id,
-            "items": [
-                {
-                    "chunk_id": ch.chunk_id,
-                    "source_type": ch.source_type,
-                    "source_id": ch.source_id,
-                    "title": ch.title,
-                    "content": ch.content,
-                    "score": round(score, 4),
-                }
-                for score, ch in top
-            ],
         }
 
     @app.get("/api/v1/ai/mcp/tools")

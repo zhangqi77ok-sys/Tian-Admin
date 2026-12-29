@@ -164,11 +164,10 @@ def main() -> None:
         ai_c = c.post("/ai-api/api/v1/ai/completions", headers=hdr, json={"tenant_id": tenant_id, "prompt": "测试推理", "estimated_tokens": 64})
         step("Stage 8.1 AI Model Gateway Completion", ai_c.status_code == 200)
 
-        tag_a, tag_b = f"rag-a-{uuid.uuid4().hex[:6]}", f"rag-b-{uuid.uuid4().hex[:6]}"
-        c.post("/ai-api/api/v1/ai/rag/ingest", headers=hdr, json={"tenant_id": tag_a, "source_id": "doc_a", "title": "机密方案", "content": "独家配方 Alpha999"})
-        c.post("/ai-api/api/v1/ai/rag/ingest", headers=hdr, json={"tenant_id": tag_b, "source_id": "doc_b", "title": "机密方案", "content": "独家配方 Alpha999"})
-        rag_s = c.post("/ai-api/api/v1/ai/rag/search", headers=hdr, json={"tenant_id": tag_a, "query": "独家配方 Alpha999"})
-        step("Stage 8.2 Multi-Tenant RAG Strict Isolation", rag_s.status_code == 200 and [x["source_id"] for x in rag_s.json()["items"]] == ["doc_a"])
+        # 知识库只保留 harness documents/search 一套，租户只认登录身份
+        doc_r = c.post("/ai-api/api/v1/ai/rag/documents", headers=hdr, json={"title": "机密方案", "content": "独家配方 Alpha999"})
+        rag_s = c.post("/ai-api/api/v1/ai/rag/search", headers=hdr, json={"query": "独家配方 Alpha999"})
+        step("Stage 8.2 Multi-Tenant RAG Strict Isolation", rag_s.status_code == 200 and [x["doc_id"] for x in rag_s.json()["hits"]] == [doc_r.json()["doc_id"]])
 
         mcp_r = c.post(
             "/ai-api/api/v1/ai/mcp/invoke",

@@ -107,19 +107,16 @@ async def test_ai_legacy_endpoints_identity_only_from_ctx(client) -> None:
     )
     assert r.status_code == 200, r.text
 
-    # 跨集团往知识库投毒必须拒绝，本集团入库正常
+    # 知识库写入只认已验证 ctx：请求体声称他集团也只能落本集团，
+    # 无法往他集团知识库投毒（旧 rag/ingest 双实现已删除）
     r = await client.post(
-        "/api/v1/ai/rag/ingest", headers=hdr,
+        "/api/v1/ai/rag/documents", headers=hdr,
         json={"tenant_id": "t_b", "root_tenant_id": "root_b",
-              "source_id": "doc_b", "title": "机密", "content": "独家配方"},
-    )
-    assert r.status_code == 403, r.text
-    r = await client.post(
-        "/api/v1/ai/rag/ingest", headers=hdr,
-        json={"tenant_id": "t_a", "root_tenant_id": "root_a",
-              "source_id": "doc_a", "title": "制度", "content": "报销制度"},
+              "title": "机密", "content": "独家配方"},
     )
     assert r.status_code == 201, r.text
+    docs = (await client.get("/api/v1/ai/rag/documents", headers=hdr)).json()
+    assert [d["title"] for d in docs] == ["机密"], docs
 
     # MCP：跨集团调用、冒充他人 acting_on_behalf_of 均须拒绝
     r = await client.post(

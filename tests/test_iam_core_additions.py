@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import httpx
 import pytest
+from conftest import platform_admin_headers
 from iam_service.config import IAMSettings
 from iam_service.main import create_app
 from iam_service.seed import (
@@ -196,9 +197,11 @@ async def test_menu_management_crud_and_my_tree_filtering(seeded_iam) -> None:
     assert r_menus.status_code == 200
     assert len(r_menus.json()) >= 4
 
-    # Create / Update / Delete menu
+    # Create / Update / Delete menu（菜单写端点恒要求平台超管身份）
+    admin_headers = platform_admin_headers(_make_settings().internal_context_secret)
     r_create = await client.post(
         "/api/v1/menus",
+        headers=admin_headers,
         json={
             "menu_type": "MENU",
             "title": "自定义菜单",
@@ -213,7 +216,9 @@ async def test_menu_management_crud_and_my_tree_filtering(seeded_iam) -> None:
     assert r_create.status_code == 201, r_create.text
     menu_id = r_create.json()["id"]
 
-    r_upd = await client.put(f"/api/v1/menus/{menu_id}", json={"title": "自定义菜单-更新"})
+    r_upd = await client.put(
+        f"/api/v1/menus/{menu_id}", json={"title": "自定义菜单-更新"}, headers=admin_headers
+    )
     assert r_upd.status_code == 200 and r_upd.json()["title"] == "自定义菜单-更新"
 
     def _flatten_titles(nodes: list[dict]) -> set[str]:
@@ -245,7 +250,7 @@ async def test_menu_management_crud_and_my_tree_filtering(seeded_iam) -> None:
     assert r_grid_tree.status_code == 200
     assert "自定义菜单-更新" not in _flatten_titles(r_grid_tree.json())
 
-    assert (await client.delete(f"/api/v1/menus/{menu_id}")).status_code == 200
+    assert (await client.delete(f"/api/v1/menus/{menu_id}", headers=admin_headers)).status_code == 200
 
 
 async def test_position_management_crud_and_user_binding(seeded_iam) -> None:

@@ -5,6 +5,8 @@ from __future__ import annotations
 import httpx
 from ai_service.main import create_ai_app
 from async_worker.worker import TenantFairQueue, chunk_text_for_rag, stream_export_csv
+from conftest import platform_admin_headers
+from iam_service.config import IAMSettings
 from iam_service.main import create_app as create_iam_app
 from scheduler_service.main import create_scheduler_app
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -67,43 +69,29 @@ async def test_ai_gateway_quota_rag_isolation_mcp_obo_and_hitl() -> None:
         )
         assert exceeded.status_code == 429
 
-        # 2. Multi-tenant RAG strict isolation + dept pre-filtering
-        await cli.post(
-            "/api/v1/ai/rag/ingest",
-            json={
-                "tenant_id": "t_a",
-                "source_id": "doc_a_hr",
-                "title": "薪酬制度",
-                "content": "研发部季度奖金核算标准",
-                "allowed_dept_ids": ["dept_hr"],
-            },
-        )
-        await cli.post(
-            "/api/v1/ai/rag/ingest",
-            json={
-                "tenant_id": "t_b",
-                "source_id": "doc_b_secret",
-                "title": "薪酬制度",
-                "content": "研发部季度奖金核算标准 机密",
-                "allowed_dept_ids": ["dept_hr"],
-            },
-        )
-        # Tenant A user in dept_hr sees ONLY Tenant A's doc (never Tenant B)
-        res_hr = (
+        # 2. 知识库租户强隔离（harness documents/search 一套；
+        # 部门预过滤由快照口径决定，见 test_p0_ai_snapshot_filter）
+        doc_a = (
             await cli.post(
-                "/api/v1/ai/rag/search",
-                json={"tenant_id": "t_a", "query": "薪酬制度 奖金", "user_dept_ids": ["dept_hr"]},
+                "/api/v1/ai/rag/documents",
+                headers={"X-Tenant-Id": "t_a"},
+                json={"title": "薪酬制度", "content": "研发部季度奖金核算标准"},
             )
         ).json()
-        assert [it["source_id"] for it in res_hr["items"]] == ["doc_a_hr"]
-        # Tenant A user outside dept_hr sees 0 docs
-        res_other = (
+        await cli.post(
+            "/api/v1/ai/rag/documents",
+            headers={"X-Tenant-Id": "t_b"},
+            json={"title": "薪酬制度", "content": "研发部季度奖金核算标准 机密"},
+        )
+        res_a = (
             await cli.post(
                 "/api/v1/ai/rag/search",
-                json={"tenant_id": "t_a", "query": "薪酬制度 奖金", "user_dept_ids": ["dept_sales"]},
+                headers={"X-Tenant-Id": "t_a"},
+                json={"query": "薪酬制度 奖金"},
             )
         ).json()
-        assert res_other["items"] == []
+        assert [h["doc_id"] for h in res_a["hits"]] == [doc_a["doc_id"]]
+        assert all("机密" not in h["content"] for h in res_a["hits"])
 
         # 3. Zero-trust MCP Tool Gateway: OBO ceiling + HITL suspension & approval resume
         denied = (
@@ -177,7 +165,11 @@ def test_async_worker_tenant_fair_queue_csv_export_and_rag_chunking() -> None:
 async def test_iam_platform_v2_config_storage_and_plugin_endpoints() -> None:
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     iam_app = create_iam_app(engine=engine, auto_create_schema=True)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=iam_app), base_url="http://iam") as cli:
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=iam_app),
+        base_url="http://iam",
+        headers=platform_admin_headers(IAMSettings().internal_context_secret),
+    ) as cli:
         assert (await cli.get("/readyz")).status_code == 200
         r = await cli.put(
             "/api/v1/platform/config",

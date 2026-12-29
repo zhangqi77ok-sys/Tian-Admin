@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import httpx
 import pytest
+from conftest import platform_admin_headers
+from iam_service.config import IAMSettings
 from iam_service.main import create_app as create_iam_app
 from sqlalchemy.ext.asyncio import create_async_engine
 from tian_kernel.plugins import PluginError, SubprocessPluginSandbox
@@ -13,7 +15,11 @@ async def test_grill_platform_microkernel_rejects_sqli_root_allowlist_and_bad_st
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     iam_app = create_iam_app(engine=engine, auto_create_schema=True)
 
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=iam_app), base_url="http://iam") as cli:
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=iam_app),
+        base_url="http://iam",
+        headers=platform_admin_headers(IAMSettings().internal_context_secret),
+    ) as cli:
         # 1. SQL injection in storage policy schema_name -> 422 (NOT 500!)
         sqli = await cli.put(
             "/api/v1/platform/storage-policies",

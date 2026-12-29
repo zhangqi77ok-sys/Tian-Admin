@@ -149,20 +149,34 @@ def install_service_auth(
     ingest_key_regexes: Iterable[str] = (),
     enforce: bool | None = None,
     revocation_store: RevocationStore | None = None,
+    jwt_secret: str | None = None,
+    internal_secret: str | None = None,
+    jwt_issuer: str | None = None,
 ) -> None:
     """给 FastAPI 微服务挂载零信任鉴权与实时吊销中间件。
 
     鉴权开启时在安装期（即服务启动期）校验 JWT 与内部上下文密钥：
     漏配、占位符或已知开发密钥直接拒绝启动，而不是带着可伪造的
     密钥对外提供服务。显式 enforce=False 的本地调试不校验。
+
+    jwt_secret / internal_secret / jwt_issuer 为签发方注入的显式
+    配置：IAM 以 settings 对象签发令牌时必须把同一份密钥传进来，
+    否则中间件只认环境变量、与签发口径分叉，合法令牌也会验签
+    失败。未注入的下游服务仍按环境变量解析。
     """
     if enforce is None:
         must_enforce_at_install = service_auth_required()
     else:
         must_enforce_at_install = enforce
     if must_enforce_at_install:
-        resolve_jwt_secret()
-        resolve_internal_secret()
+        if jwt_secret is not None:
+            assert_strong_secret("JWT_SECRET/IAM_JWT_SECRET", jwt_secret)
+        else:
+            resolve_jwt_secret()
+        if internal_secret is not None:
+            assert_strong_secret("INTERNAL_AUTH_SECRET", internal_secret)
+        else:
+            resolve_internal_secret()
         if ingest_key_prefixes or ingest_key_regexes:
             # IoT 接入密钥同理：配置了接入端点就必须有真实密钥，
             # 已知开发值等于把接入端点公开给任何人。
@@ -209,25 +223,26 @@ def install_service_auth(
                     return await call_next(request)
 
         # 不再回退到公开开发密钥：未配置时为空串，伪造令牌必然验签失败；
-        # 只有显式本地开发 opt-in 才使用开发默认值。
-        internal_secret = (
+        # 只有显式本地开发 opt-in 才使用开发默认值。签发方显式注入的
+        # 密钥优先，保证签发与验签同一口径。
+        effective_internal_secret = internal_secret if internal_secret is not None else (
             os.getenv("INTERNAL_AUTH_SECRET", "").strip()
             or os.getenv("TIAN_INTERNAL_SECRET", "").strip()
             or os.getenv("IAM_INTERNAL_CONTEXT_SECRET", "").strip()
             or (DEV_INTERNAL_SECRET if dev_secrets_allowed() else "")
         )
-        jwt_secret = (
+        effective_jwt_secret = jwt_secret if jwt_secret is not None else (
             os.getenv("JWT_SECRET", "").strip()
             or os.getenv("IAM_JWT_SECRET", "").strip()
             or (DEV_JWT_SECRET if dev_secrets_allowed() else "")
         )
-        jwt_issuer = os.getenv("JWT_ISSUER", "ehs-iam-service")
+        effective_jwt_issuer = jwt_issuer or os.getenv("JWT_ISSUER", "ehs-iam-service")
 
         ctx: TenantContext | None = None
         signed = request.headers.get(INTERNAL_CONTEXT_HEADER)
         if signed:
             try:
-                ctx = verify_internal_context(signed, internal_secret)
+                ctx = verify_internal_context(signed, effective_internal_secret)
             except Exception as exc:
                 return JSONResponse(status_code=401, content={"detail": f"Invalid internal context: {exc}"})
         else:
@@ -235,11 +250,11 @@ def install_service_auth(
             if auth.lower().startswith("bearer "):
                 token = auth[7:].strip()
                 last_err: Exception | None = None
-                for candidate_iss in dict.fromkeys([jwt_issuer, "ehs-iam-service", "ehs-iam"]):
+                for candidate_iss in dict.fromkeys([effective_jwt_issuer, "ehs-iam-service", "ehs-iam"]):
                     try:
                         claims = verify_access_token(
                             token,
-                            TokenConfig(secret_key=jwt_secret, issuer=candidate_iss),
+                            TokenConfig(secret_key=effective_jwt_secret, issuer=candidate_iss),
                         )
                         ctx = _build_ctx_from_claims(claims)
                         last_err = None

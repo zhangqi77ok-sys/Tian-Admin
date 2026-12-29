@@ -142,6 +142,11 @@ def create_app(
         },
         exempt_prefixes=("/api/v1/auth/oidc",),
         exempt_regexes=(r"^/api/v1/files/[^/]+/content$",),
+        # 签发与验签必须同一口径：IAM 以 cfg 密钥签发令牌与内部
+        # 上下文，中间件就用同一份校验，不再只认环境变量而分叉。
+        jwt_secret=cfg.jwt_secret,
+        internal_secret=cfg.internal_context_secret,
+        jwt_issuer=cfg.jwt_issuer,
     )
     kernel_broker = InMemoryEventBroker()
     app.state.kernel_broker = kernel_broker

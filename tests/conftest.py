@@ -14,3 +14,26 @@ import os
 
 os.environ.setdefault("SERVICE_AUTH_REQUIRED", "false")
 os.environ.setdefault("TIAN_ALLOW_DEV_SECRETS", "true")
+
+
+def platform_admin_headers(internal_secret: str) -> dict[str, str]:
+    """构造平台超管签名上下文请求头。
+
+    平台级端点（菜单/权限目录/平台配置/存储策略/OpenApp 等）
+    恒要求平台超管 ctx，开发模式也不放行；存量测试以此身份
+    调用，验证业务逻辑本身，守卫的拒绝路径由 P0 测试覆盖。
+    """
+    from tian_auth_sdk.context import TenantContext
+    from tian_auth_sdk.token import sign_internal_context
+
+    ctx = TenantContext(
+        user_id="platform-admin",
+        actor_tenant_id="platform",
+        effective_tenant_id="platform",
+        root_tenant_id="platform",
+        effective_tenant_path="/platform/",
+        db_shard_key="shard_01",
+        perm_version=1,
+        trace_id="test-platform-admin",
+    )
+    return {"X-Internal-Context": sign_internal_context(ctx, internal_secret)}
