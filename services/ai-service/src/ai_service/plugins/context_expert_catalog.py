@@ -27,6 +27,11 @@ class ExpertCatalogProvider:
         # 处于子专家执行（agent_depth > 0）或用户已直达指定专家时，不再注入专家目录，避免递归委派
         if state.agent_depth > 0 or state.agent_id != "tian-copilot":
             return None
+        # agent.delegate 不在本轮可用工具内时不注入委派指令，否则模型
+        # 会输出伪工具调用文本而不回答（综合真实评测实测）；与 RAG 的
+        # enable_rag 门禁同理，指令必须与实际可用能力一致。
+        if state.enabled_tools is not None and "agent.delegate" not in state.enabled_tools:
+            return None
         published = self._list_published()
         if not published:
             return None
