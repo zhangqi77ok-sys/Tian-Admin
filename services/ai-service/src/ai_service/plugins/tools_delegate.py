@@ -98,6 +98,7 @@ class AgentDelegateTool:
         sub_state = RunState(
             session_id=f"{ctx.session_id}::delegate::{spec.id}::{uuid.uuid4().hex[:6]}",
             agent_id=spec.id,
+            agent_version=spec.version,
             user_input=task_text,
             ctx=sub_ctx,
             endpoint=endpoint,

@@ -31,7 +31,7 @@
 
 ## 后续增量
 
-- 会话事件账本记录 agent_id + agent_version，支持按版本复盘与评测对比。
+- ~~会话事件账本记录 agent_id + agent_version~~（已完成：账本事件列 + 管道/编排透传，旧库自动补列）。
 - 前端 Studio 接入健康状态与删除入口。
 - capabilities 目录检索与按能力推荐 Agent。
 

@@ -152,6 +152,8 @@ class SessionLedger(Protocol):
         payload: dict[str, Any],
         trace_id: str,
         tokens: int = 0,
+        agent_id: str = "",
+        agent_version: str = "",
     ) -> LedgerEvent: ...
 
     async def list_events(

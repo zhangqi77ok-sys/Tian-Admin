@@ -23,6 +23,8 @@ class InMemorySessionLedger:
         payload: dict[str, Any],
         trace_id: str,
         tokens: int = 0,
+        agent_id: str = "",
+        agent_version: str = "",
     ) -> LedgerEvent:
         bucket = self._events[session_id]
         ev = LedgerEvent(
@@ -32,6 +34,8 @@ class InMemorySessionLedger:
             event_type=event_type,
             payload=payload,
             trace_id=trace_id,
+            agent_id=agent_id,
+            agent_version=agent_version,
             tokens=tokens,
         )
         bucket.append(ev)

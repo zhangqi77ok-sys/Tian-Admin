@@ -59,6 +59,7 @@ class AgentPipeline:
             event_type=EventType.USER_MESSAGE,
             payload={"content": state.user_input, "user_id": state.ctx.user_id},
             trace_id=state.ctx.trace_id,
+            agent_id=state.agent_id, agent_version=state.agent_version,
         )
 
         # ③ 执行 ContextProvider 插件注入上下文（固定前缀靠前命中 Prompt Cache）
@@ -111,6 +112,7 @@ class AgentPipeline:
                     event_type=EventType.COMPACTION,
                     payload={"step": state.step, "est_tokens": estimate_messages_tokens(state.messages)},
                     trace_id=state.ctx.trace_id,
+                    agent_id=state.agent_id, agent_version=state.agent_version,
                 )
                 yield PipelineEvent(type="compaction", data={"step": state.step})
 
@@ -254,6 +256,7 @@ class AgentPipeline:
                 "charts": auto_charts,
             },
             trace_id=state.ctx.trace_id,
+            agent_id=state.agent_id, agent_version=state.agent_version,
             tokens=state.completion_tokens,
         )
 
@@ -341,6 +344,7 @@ class AgentPipeline:
                     event_type=EventType.TOOL_RESULT,
                     payload={"tool": tool.name, "status": "DENIED", "reason": deny_reason},
                     trace_id=state.ctx.trace_id,
+                    agent_id=state.agent_id, agent_version=state.agent_version,
                 )
                 state.messages.append({"role": "tool", "tool_call_id": tc.call_id, "content": deny_reason})
                 emitted.append(PipelineEvent(type="tool_result", data={"tool": tool.name, "status": "DENIED", "error": deny_reason}))
@@ -368,6 +372,7 @@ class AgentPipeline:
                     event_type=EventType.HITL_PAUSED,
                     payload={"ticket_id": ticket_id, "tool": tool.name, "args": args},
                     trace_id=state.ctx.trace_id,
+                    agent_id=state.agent_id, agent_version=state.agent_version,
                 )
                 emitted.append(
                     PipelineEvent(
@@ -385,6 +390,7 @@ class AgentPipeline:
                 event_type=EventType.TOOL_CALL,
                 payload={"call_id": tc.call_id, "tool": tool.name, "args": args},
                 trace_id=state.ctx.trace_id,
+                agent_id=state.agent_id, agent_version=state.agent_version,
             )
 
         if not runnable:
@@ -419,6 +425,7 @@ class AgentPipeline:
                 event_type=EventType.TOOL_RESULT,
                 payload={"call_id": tc.call_id, "tool": tool.name, "status": exec_status, "output": masked},
                 trace_id=state.ctx.trace_id,
+                agent_id=state.agent_id, agent_version=state.agent_version,
             )
             state.messages.append({"role": "tool", "tool_call_id": tc.call_id, "content": wrapped_for_llm})
             emitted.append(

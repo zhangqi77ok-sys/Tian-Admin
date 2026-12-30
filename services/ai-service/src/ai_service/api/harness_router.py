@@ -822,6 +822,8 @@ def build_harness_router(
                 "seq": e.seq,
                 "event_type": e.event_type.value,
                 "payload": e.payload,
+                "agent_id": e.agent_id,
+                "agent_version": e.agent_version,
                 "tokens": e.tokens,
                 "trace_id": e.trace_id,
                 "created_at": e.created_at.isoformat(),
@@ -1015,15 +1017,18 @@ def build_harness_router(
             effective_steps = min(body.max_steps, selected_spec.max_steps)
             effective_budget = selected_spec.token_budget
             active_agent_id = selected_spec.id
+            active_agent_version = selected_spec.version
         else:
             effective_tools = set(enabled_tools) if enabled_tools is not None else None
             effective_steps = body.max_steps
             effective_budget = 16_000
             active_agent_id = "tian-copilot"
+            active_agent_version = "1.0.0"
 
         state = RunState(
             session_id=session_id,
             agent_id=active_agent_id,
+            agent_version=active_agent_version,
             user_input=body.message,
             ctx=ctx,
             endpoint=endpoint,
@@ -1260,6 +1265,7 @@ def build_harness_router(
                     role=ad["role"],
                     system_prompt=ad["system_prompt"],
                     allowed_tools=frozenset(ad.get("allowed_tools") or ()),
+                    version=str(ad.get("version") or "1.0.0"),
                     max_steps=int(ad.get("max_steps") or 4),
                     token_budget=int(ad.get("token_budget") or 6000),
                     is_dynamic=bool(ad.get("is_dynamic", False)),
@@ -1397,6 +1403,7 @@ def build_harness_router(
             role=body.role.strip(),
             system_prompt=body.system_prompt.strip(),
             allowed_tools=frozenset(body.allowed_tools),
+            version=body.version,
             max_steps=body.max_steps,
             token_budget=body.token_budget,
             is_dynamic=False,
@@ -1489,6 +1496,7 @@ def build_harness_router(
             role=manifest.role,
             system_prompt=manifest.system_prompt,
             allowed_tools=frozenset(all_tools),
+            version=manifest.version,
             max_steps=manifest.max_steps,
             token_budget=manifest.token_budget,
             is_dynamic=False,
@@ -1546,6 +1554,7 @@ def build_harness_router(
             role=body.role.strip(),
             system_prompt=body.system_prompt.strip(),
             allowed_tools=frozenset(body.allowed_tools),
+            version=body.version,
             max_steps=body.max_steps,
             token_budget=body.token_budget,
             is_dynamic=False,
@@ -1672,6 +1681,7 @@ def build_harness_router(
         state = RunState(
             session_id=preview_sid,
             agent_id=agent_id,
+            agent_version=spec.version,
             user_input=body.message,
             ctx=ctx,
             endpoint=endpoint,
@@ -1770,6 +1780,7 @@ def build_harness_router(
         state = RunState(
             session_id=inv_sid,
             agent_id=agent_id,
+            agent_version=spec.version,
             user_input=body.input,
             ctx=ctx,
             endpoint=endpoint,

@@ -190,6 +190,7 @@ class MultiAgentOrchestrator:
                     task=task_text,
                     status="ERROR",
                     summary="",
+                    agent_version=spec.version,
                     is_dynamic=spec.is_dynamic,
                     error=f"超出最大子 Agent 嵌套深度 ({max_depth})",
                 ),
@@ -203,6 +204,7 @@ class MultiAgentOrchestrator:
                     task=task_text,
                     status="BUDGET_EXCEEDED",
                     summary="",
+                    agent_version=spec.version,
                     is_dynamic=spec.is_dynamic,
                     error="共享 Token 预算已耗尽",
                 ),
@@ -221,6 +223,7 @@ class MultiAgentOrchestrator:
             sub_state = RunState(
                 session_id=f"{session_id}::sub::{spec.id}::{uuid.uuid4().hex[:6]}",
                 agent_id=spec.id,
+                agent_version=spec.version,
                 user_input=task_text,
                 ctx=sub_ctx,
                 endpoint=endpoint,
@@ -253,6 +256,7 @@ class MultiAgentOrchestrator:
                         tokens_used=sub_state.total_tokens,
                         steps_used=sub_state.step,
                         citations=list(sub_state.rag_citations),
+                        agent_version=spec.version,
                         is_dynamic=spec.is_dynamic,
                     ),
                     sub_charts,
@@ -267,6 +271,7 @@ class MultiAgentOrchestrator:
                         summary="",
                         tokens_used=sub_state.total_tokens,
                         steps_used=sub_state.step,
+                        agent_version=spec.version,
                         is_dynamic=spec.is_dynamic,
                         error=f"子 Agent 执行超时 ({spec.timeout_seconds}s)",
                     ),
@@ -282,6 +287,7 @@ class MultiAgentOrchestrator:
                         summary="",
                         tokens_used=sub_state.total_tokens,
                         steps_used=sub_state.step,
+                        agent_version=spec.version,
                         is_dynamic=spec.is_dynamic,
                         error=f"子 Agent 执行异常: {exc}",
                     ),
@@ -419,12 +425,14 @@ class MultiAgentOrchestrator:
                     payload={
                         "round": round_idx,
                         "agent_id": spec.id,
+                        "agent_version": spec.version,
                         "agent_name": spec.name,
                         "is_dynamic": spec.is_dynamic,
                         "allowed_tools": sorted(spec.allowed_tools),
                         "task": task_text,
                     },
                     trace_id=ctx.trace_id,
+                    agent_id=spec.id, agent_version=spec.version,
                 )
                 yield PipelineEvent(
                     type="subagent_start",
@@ -477,12 +485,14 @@ class MultiAgentOrchestrator:
                     payload={
                         "round": round_idx,
                         "agent_id": res.agent_id,
+                        "agent_version": res.agent_version,
                         "status": res.status,
                         "tokens_used": res.tokens_used,
                         "steps_used": res.steps_used,
                         "error": res.error,
                     },
                     trace_id=ctx.trace_id,
+                    agent_id=res.agent_id, agent_version=res.agent_version,
                     tokens=res.tokens_used,
                 )
                 yield PipelineEvent(

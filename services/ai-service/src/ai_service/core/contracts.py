@@ -105,6 +105,8 @@ class AgentSpec:
     role: str
     system_prompt: str
     allowed_tools: frozenset[str] = field(default_factory=frozenset)
+    # 热插拔清单版本（语义化 X.Y.Z），随运行写入事件账本供按版本复盘
+    version: str = "1.0.0"
     max_steps: int = 4
     token_budget: int = 6_000
     timeout_seconds: float = 45.0
@@ -123,6 +125,7 @@ class SubAgentResult:
     tokens_used: int = 0
     steps_used: int = 0
     citations: list[dict[str, Any]] = field(default_factory=list)
+    agent_version: str = "1.0.0"
     is_dynamic: bool = False
     error: str = ""
 
@@ -165,6 +168,9 @@ class LedgerEvent:
     event_type: EventType
     payload: dict[str, Any]
     trace_id: str
+    # 产出该事件的 Agent 及其热插拔版本；旧事件为空串
+    agent_id: str = ""
+    agent_version: str = ""
     tokens: int = 0
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
@@ -186,6 +192,8 @@ class RunState:
     user_input: str
     ctx: ToolExecContext
     endpoint: ModelEndpoint
+    # 本次运行的 Agent 版本，写入账本每条事件
+    agent_version: str = "1.0.0"
     enable_rag: bool = True
     enabled_tools: set[str] | None = None
     # 可选图片（data:image/...;base64,...）供支持视觉的模型进行多模态理解

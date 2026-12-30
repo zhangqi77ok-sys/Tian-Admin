@@ -49,11 +49,18 @@ class SqliteSessionLedger:
                     event_type TEXT NOT NULL,
                     payload_json TEXT NOT NULL,
                     trace_id TEXT NOT NULL,
+                    agent_id TEXT NOT NULL DEFAULT '',
+                    agent_version TEXT NOT NULL DEFAULT '',
                     tokens INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL
                 )
                 """
             )
+            # 旧库补 agent 版本列（热插拔账本增量），已存在则跳过
+            cols = {r[1] for r in self._conn.execute("PRAGMA table_info(ledger_events)")}
+            for col in ("agent_id", "agent_version"):
+                if col not in cols:
+                    self._conn.execute(f"ALTER TABLE ledger_events ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
             self._conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_ledger_sess ON ledger_events(session_id, root_tenant_id, seq)"
             )
@@ -132,6 +139,8 @@ class SqliteSessionLedger:
         payload: dict[str, Any],
         trace_id: str,
         tokens: int = 0,
+        agent_id: str = "",
+        agent_version: str = "",
     ) -> LedgerEvent:
         now = datetime.now(UTC)
         payload_json = json.dumps(payload, ensure_ascii=False, default=str)
@@ -148,10 +157,12 @@ class SqliteSessionLedger:
             self._seq_cache[key] = seq
             self._conn.execute(
                 """
-                INSERT INTO ledger_events(session_id, seq, root_tenant_id, event_type, payload_json, trace_id, tokens, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO ledger_events(session_id, seq, root_tenant_id, event_type, payload_json,
+                                          trace_id, agent_id, agent_version, tokens, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (session_id, seq, root_tenant_id, event_type.value, payload_json, trace_id, int(tokens), now.isoformat()),
+                (session_id, seq, root_tenant_id, event_type.value, payload_json, trace_id,
+                 agent_id, agent_version, int(tokens), now.isoformat()),
             )
             self._conn.commit()
         return LedgerEvent(
@@ -161,6 +172,8 @@ class SqliteSessionLedger:
             event_type=event_type,
             payload=payload,
             trace_id=trace_id,
+            agent_id=agent_id,
+            agent_version=agent_version,
             tokens=tokens,
             created_at=now,
         )
@@ -175,7 +188,8 @@ class SqliteSessionLedger:
         with self._lock:
             rows = self._conn.execute(
                 """
-                SELECT session_id, seq, root_tenant_id, event_type, payload_json, trace_id, tokens, created_at
+                SELECT session_id, seq, root_tenant_id, event_type, payload_json, trace_id,
+                       agent_id, agent_version, tokens, created_at
                 FROM ledger_events
                 WHERE session_id = ? AND root_tenant_id = ?
                 ORDER BY seq ASC
@@ -193,6 +207,8 @@ class SqliteSessionLedger:
                     event_type=EventType(r["event_type"]),
                     payload=json.loads(r["payload_json"]),
                     trace_id=r["trace_id"],
+                    agent_id=r["agent_id"] or "",
+                    agent_version=r["agent_version"] or "",
                     tokens=int(r["tokens"]),
                     created_at=datetime.fromisoformat(r["created_at"]),
                 )
