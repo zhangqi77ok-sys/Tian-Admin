@@ -81,6 +81,11 @@ class OpenAICompatWireAdapter:
             )
 
         for idx_attempt, req_body in enumerate(attempt_bodies):
+            # usage 是单次请求的累计快照而非增量：部分上游在 finish 块与尾随
+            # 空 choices 块各发一份相同 usage，逐块原样下发会被管道双计。
+            # 这里只下发相对上一份快照的增量，合计恒等于最终累计值。
+            seen_prompt_tokens = 0
+            seen_completion_tokens = 0
             async with self._client.stream(
                 "POST",
                 url,
@@ -119,11 +124,18 @@ class OpenAICompatWireAdapter:
 
                     usage = event.get("usage")
                     if isinstance(usage, dict):
-                        yield WireChunk(
-                            kind="usage",
-                            prompt_tokens=int(usage.get("prompt_tokens") or 0),
-                            completion_tokens=int(usage.get("completion_tokens") or 0),
-                        )
+                        prompt_tokens = int(usage.get("prompt_tokens") or 0)
+                        completion_tokens = int(usage.get("completion_tokens") or 0)
+                        delta_prompt = max(0, prompt_tokens - seen_prompt_tokens)
+                        delta_completion = max(0, completion_tokens - seen_completion_tokens)
+                        seen_prompt_tokens = max(seen_prompt_tokens, prompt_tokens)
+                        seen_completion_tokens = max(seen_completion_tokens, completion_tokens)
+                        if delta_prompt or delta_completion:
+                            yield WireChunk(
+                                kind="usage",
+                                prompt_tokens=delta_prompt,
+                                completion_tokens=delta_completion,
+                            )
 
                     choices = event.get("choices") or []
                     if not choices:
