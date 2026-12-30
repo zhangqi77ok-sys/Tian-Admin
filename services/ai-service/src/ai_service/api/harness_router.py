@@ -52,10 +52,14 @@ from ai_service.api.harness_schemas import (
 from ai_service.api.harness_schemas import DictHitlGate as _DictHitlGate
 from ai_service.api.harness_schemas import enc_key as _enc_key
 from ai_service.api.harness_schemas import mask_key as _mask_key
+from ai_service.core.default_agents import DEFAULT_AGENT_SPECS
 from ai_service.core.agent_pkg import (
     AgentPackageError,
     AgentPackageManifest,
     export_agent_zip,
+    AgentDowngradeError,
+    agent_health_report,
+    ensure_agent_upgrade,
     parse_agent_zip,
     render_prompt_variables,
 )
@@ -1180,75 +1184,7 @@ def build_harness_router(
         }
 
     # ---------- 专职专家 Agent 注册表（SQLite 持久化）与多智能体编排 ----------
-    default_agent_specs: dict[str, tuple[AgentSpec, dict[str, Any]]] = {
-        "iot-operator": (
-            AgentSpec(
-                id="iot-operator",
-                name="IoT 运维专家",
-                role="负责查询物联设备清单、在线状态、历史遥测时序数据与实时告警信息",
-                system_prompt="你是 IoT 运维专家。查设备列表用 iot.list_devices，查设备历史趋势/遥测数据用 iot.list_telemetry，查告警用 iot.list_alarms；多条记录请用 Markdown 表格呈现。",
-                allowed_tools=frozenset({"iot.list_devices", "iot.list_alarms", "iot.list_telemetry"}),
-                max_steps=4,
-                token_budget=8000,
-            ),
-            {"category": "IOT", "enabled": True, "welcome_message": "我可以帮你查设备在线状态、前 N 台设备清单、历史遥测趋势图与实时告警。"},
-        ),
-        "data-analyst": (
-            AgentSpec(
-                id="data-analyst",
-                name="NL2DSL 问数专家",
-                role="负责将业务统计问题转化为受控 JSON DSL（严禁手写裸 SQL），执行只读统计分析",
-                system_prompt=(
-                    "你是 NL2DSL 数据分析专家。遇到统计/汇总/趋势问题时，必须调用 `data.query_dsl` 工具，"
-                    "严格使用 Ontology 中预定义的 entity/metrics/dimensions。严禁编造指标口径或输出裸 SQL。"
-                ),
-                allowed_tools=frozenset({"data.query_dsl"}),
-                max_steps=4,
-                token_budget=8000,
-            ),
-            {"category": "DATA", "enabled": True, "welcome_message": "我可以基于数据本体安全执行聚合统计与趋势分析（零裸 SQL 风险）。"},
-        ),
-        "rag-researcher": (
-            AgentSpec(
-                id="rag-researcher",
-                name="企业知识库专家",
-                role="专注检索企业知识库、规范制度与历史文档，给出带引用的精准依据",
-                system_prompt="你是企业知识库专家。请优先依据已注入的企业知识库内容提炼关键条款与操作步骤，禁止编造。",
-                allowed_tools=frozenset(),
-                max_steps=3,
-                token_budget=6000,
-            ),
-            {"category": "RAG", "enabled": True, "welcome_message": "我可以基于企业知识库 SOP、制度规范为你提供带引用出处的精准解答。"},
-        ),
-        "form-workflow-analyst": (
-            AgentSpec(
-                id="form-workflow-analyst",
-                name="表单与流程专家",
-                role="负责查阅动态表单定义、字段结构与业务流程配置",
-                system_prompt="你是表单与流程专家。请调用只读工具获取表单清单与配置信息，严禁未经审批直接修改业务数据。",
-                allowed_tools=frozenset({"iam.list_forms"}),
-                max_steps=4,
-                token_budget=6000,
-            ),
-            {"category": "LOWCODE", "enabled": True, "welcome_message": "我可以帮你检索低代码表单模板与字段配置。"},
-        ),
-        "self-judge": (
-            AgentSpec(
-                id="self-judge",
-                name="独立复核裁判 (Self-Judge)",
-                role="对其他子 Agent 产出的数据结论、指标口径与引用来源做独立核验，拦截幻觉数字",
-                system_prompt=(
-                    "你是独立复核裁判（Self-Judge）。请严格检查前序结论："
-                    "1) 每个数字是否都有工具结果或知识库引用支撑；2) 口径与时间范围是否一致；"
-                    "3) 是否存在越权或未经验证的推断。输出【通过/需修正】与具体理由。"
-                ),
-                allowed_tools=frozenset(),
-                max_steps=2,
-                token_budget=4000,
-            ),
-            {"category": "AUDIT", "enabled": True, "welcome_message": "我可以对分析报告与数据口径进行独立核验，拦截幻觉结论。"},
-        ),
-    }
+    default_agent_specs = DEFAULT_AGENT_SPECS
 
     agent_specs: dict[str, AgentSpec] = {}
     agent_meta: dict[str, dict[str, Any]] = {}
@@ -1265,6 +1201,7 @@ def build_harness_router(
             "role": spec.role,
             "system_prompt": spec.system_prompt,
             "allowed_tools": sorted(spec.allowed_tools),
+            "capabilities": list(meta.get("capabilities") or []),
             "knowledge_categories": list(meta.get("knowledge_categories") or []),
             "ontology_entities": list(meta.get("ontology_entities") or []),
             "model_provider_id": str(meta.get("model_provider_id") or ""),
@@ -1296,12 +1233,12 @@ def build_harness_router(
             scope=d["scope"],
             role=d["role"],
             system_prompt=d["system_prompt"],
-            model_provider_id=d["model_provider_id"],
+            model_provider_id=d["model_provider_id"], fallback_provider_ids=tuple(d["fallback_provider_ids"]),
             temperature=d["temperature"],
             memory_turns=d["memory_turns"],
             max_steps=d["max_steps"],
             token_budget=d["token_budget"],
-            allowed_tools=tuple(d["allowed_tools"]),
+            allowed_tools=tuple(d["allowed_tools"]), capabilities=tuple(d["capabilities"]),
             knowledge_categories=tuple(d["knowledge_categories"]),
             ontology_entities=tuple(d["ontology_entities"]),
             opener=d["opener"],
@@ -1337,6 +1274,8 @@ def build_harness_router(
                     "enabled": st_loaded == "PUBLISHED",
                     "scope": str(ad.get("scope") or "TENANT_ALL"),
                     "model_provider_id": str(ad.get("model_provider_id") or ""),
+                    "fallback_provider_ids": list(ad.get("fallback_provider_ids") or []),
+                    "capabilities": list(ad.get("capabilities") or []),
                     "temperature": float(ad.get("temperature") if ad.get("temperature") is not None else 0.2),
                     "memory_turns": int(ad.get("memory_turns") or 10),
                     "knowledge_categories": list(ad.get("knowledge_categories") or []),
@@ -1432,6 +1371,7 @@ def build_harness_router(
             "scope": body.scope.strip().upper() or "TENANT_ALL",
             "model_provider_id": body.model_provider_id.strip(),
             "fallback_provider_ids": [f.strip() for f in body.fallback_provider_ids if f.strip()],
+            "capabilities": [c.strip() for c in body.capabilities if c.strip()],
             "temperature": body.temperature,
             "memory_turns": body.memory_turns,
             "knowledge_categories": [k.strip() for k in body.knowledge_categories if k.strip()],
@@ -1491,6 +1431,13 @@ def build_harness_router(
             manifest = parse_agent_zip(zip_bytes)
         except AgentPackageError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        # 热插拔版本门禁：同 id 只允许同版重装或升级，降级覆盖 409。
+        if manifest.id in agent_specs:
+            try:
+                ensure_agent_upgrade(manifest, str((agent_meta.get(manifest.id) or {}).get("version") or ""))
+            except AgentDowngradeError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
 
         # 热插拔注册包内附带的声明式 HTTP 工具（强制 SSRF 校验）
         registered_tools: list[str] = []
@@ -1555,6 +1502,8 @@ def build_harness_router(
             "enabled": False,
             "scope": manifest.scope,
             "model_provider_id": manifest.model_provider_id,
+            "fallback_provider_ids": list(manifest.fallback_provider_ids),
+            "capabilities": list(manifest.capabilities),
             "temperature": manifest.temperature,
             "memory_turns": manifest.memory_turns,
             "knowledge_categories": list(manifest.knowledge_categories),
@@ -1639,6 +1588,21 @@ def build_harness_router(
         meta["status"] = "PUBLISHED" if next_en else "DRAFT"
         _persist_agent(spec)
         return _serialize_agent(spec)
+
+    @router.get("/agents/{agent_id}/health")
+    async def agent_health(agent_id: str) -> dict[str, Any]:
+        """热插拔健康检查：发布状态、工具与模型渠道引用是否真实存在。"""
+        spec = agent_specs.get(agent_id)
+        if spec is None:
+            raise HTTPException(status_code=404, detail="专家 Agent 不存在")
+        meta = agent_meta.get(agent_id) or {}
+        wanted = [meta.get("model_provider_id") or "", *(meta.get("fallback_provider_ids") or [])]
+        return agent_health_report(
+            agent_id=spec.id, version=str(meta.get("version") or "1.0.0"),
+            enabled=bool(meta.get("enabled", True)), capabilities=list(meta.get("capabilities") or []),
+            allowed_tools=set(spec.allowed_tools), known_tools={t.name for t in registry.list_tools()},
+            wanted_providers=[str(pid).strip() for pid in wanted], known_providers=set(providers),
+        )
 
     @router.post("/agents/{agent_id}/preview-chat")
     async def preview_agent_chat(

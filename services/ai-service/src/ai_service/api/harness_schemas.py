@@ -117,12 +117,13 @@ class RagSearchRequest(BaseModel):
 
 class AgentSpecCreateRequest(BaseModel):
     id: str = Field(..., min_length=2, max_length=64, pattern=r"^[a-zA-Z0-9._-]+$")
-    version: str = Field(default="1.0.0", max_length=32)
+    version: str = Field(default="1.0.0", max_length=32, pattern=r"^\d+\.\d+\.\d+$")
     name: str = Field(..., min_length=1, max_length=80)
     avatar: str = Field(default="", max_length=8)
     role: str = Field(..., min_length=1, max_length=300)
     system_prompt: str = Field(..., min_length=1, max_length=6000)
     allowed_tools: list[str] = Field(default_factory=list)
+    capabilities: list[str] = Field(default_factory=list)
     knowledge_categories: list[str] = Field(default_factory=list)
     ontology_entities: list[str] = Field(default_factory=list)
     model_provider_id: str = Field(default="", max_length=64)

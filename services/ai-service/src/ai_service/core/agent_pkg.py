@@ -43,10 +43,27 @@ _FORBIDDEN_EXTENSIONS = frozenset(
     }
 )
 _ID_RE = re.compile(r"^[a-zA-Z0-9._-]{2,64}$")
+_VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+
+# Agent 插件契约枚举：清单里写错直接拒绝导入，不静默降级成默认值。
+AGENT_CATEGORIES = frozenset({"IOT", "DATA", "RAG", "LOWCODE", "AUDIT", "GENERAL"})
+AGENT_SCOPES = frozenset({"TENANT_ALL", "OPS_ROLE", "ADMIN_ONLY"})
+
+
+def parse_agent_version(version: str) -> tuple[int, int, int]:
+    """解析语义化版本 X.Y.Z，格式不对抛 AgentPackageError。"""
+    match = _VERSION_RE.match(str(version or "").strip())
+    if match is None:
+        raise AgentPackageError(f"Agent 版本必须是语义化版本 X.Y.Z，收到: {version!r}")
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3)))
 
 
 class AgentPackageError(ValueError):
     """专家包格式或安全校验失败。"""
+
+
+class AgentDowngradeError(AgentPackageError):
+    """同 id 降级覆盖被拒绝（路由层映射为 409）。"""
 
 
 @dataclass(frozen=True)
@@ -69,6 +86,7 @@ class AgentPackageManifest:
     max_steps: int = 4
     token_budget: int = 8000
     allowed_tools: tuple[str, ...] = ()
+    capabilities: tuple[str, ...] = ()  # 能力声明（如 iot.read），供目录检索与权限二次过滤
     knowledge_categories: tuple[str, ...] = ()
     ontology_entities: tuple[str, ...] = ()
     opener: str = ""
@@ -102,6 +120,7 @@ class AgentPackageManifest:
             "max_steps": self.max_steps,
             "token_budget": self.token_budget,
             "allowed_tools": list(self.allowed_tools),
+            "capabilities": list(self.capabilities),
             "knowledge_categories": list(self.knowledge_categories),
             "ontology_entities": list(self.ontology_entities),
             "opener": self.opener,
@@ -299,14 +318,23 @@ def parse_agent_zip(raw_bytes: bytes) -> AgentPackageManifest:
             return tuple(str(x).strip() for x in val if str(x).strip())
         return ()
 
+    version = str(meta.get("version") or "1.0.0").strip()
+    parse_agent_version(version)
+    category = str(meta.get("category") or "GENERAL").strip().upper()
+    if category not in AGENT_CATEGORIES:
+        raise AgentPackageError(f"category 必须是 {sorted(AGENT_CATEGORIES)} 之一，收到: {category}")
+    scope = str(meta.get("scope") or "TENANT_ALL").strip().upper()
+    if scope not in AGENT_SCOPES:
+        raise AgentPackageError(f"scope 必须是 {sorted(AGENT_SCOPES)} 之一，收到: {scope}")
+
     return AgentPackageManifest(
         id=agent_id,
-        version=str(meta.get("version") or "1.0.0").strip(),
+        version=version,
         name=name,
         avatar=str(meta.get("avatar") or name[:2]).strip()[:4],
-        category=str(meta.get("category") or "GENERAL").strip().upper(),
+        category=category,
         status="DRAFT",
-        scope=str(meta.get("scope") or "TENANT_ALL").strip().upper(),
+        scope=scope,
         role=role,
         system_prompt=system_prompt,
         model_provider_id=str(meta.get("model_provider_id") or "").strip(),
@@ -316,6 +344,7 @@ def parse_agent_zip(raw_bytes: bytes) -> AgentPackageManifest:
         max_steps=max(1, min(8, int(meta.get("max_steps") or 4))),
         token_budget=max(500, min(20000, int(meta.get("token_budget") or 8000))),
         allowed_tools=_str_tuple(meta.get("allowed_tools")),
+        capabilities=_str_tuple(meta.get("capabilities")),
         knowledge_categories=_str_tuple(meta.get("knowledge_categories")),
         ontology_entities=_str_tuple(meta.get("ontology_entities")),
         opener=str(meta.get("opener") or meta.get("welcome_message") or "").strip(),
@@ -346,6 +375,7 @@ def export_agent_zip(manifest: AgentPackageManifest) -> bytes:
         "max_steps": manifest.max_steps,
         "token_budget": manifest.token_budget,
         "allowed_tools": list(manifest.allowed_tools),
+        "capabilities": list(manifest.capabilities),
         "knowledge_categories": list(manifest.knowledge_categories),
         "ontology_entities": list(manifest.ontology_entities),
         "opener": manifest.opener,
@@ -366,3 +396,52 @@ def export_agent_zip(manifest: AgentPackageManifest) -> bytes:
                 json.dumps(list(manifest.eval_cases), ensure_ascii=False, indent=2).encode("utf-8"),
             )
     return buf.getvalue()
+
+
+def ensure_agent_upgrade(manifest: AgentPackageManifest, existing_version: str | None) -> None:
+    """版本门禁：同 id 只允许同版重装或升级，降级抛 AgentDowngradeError。
+
+    存量版本格式不合法时按 0.0.0 处理，允许新包覆盖修复坏数据。
+    """
+    if not existing_version:
+        return
+    try:
+        current = parse_agent_version(existing_version)
+    except AgentPackageError:
+        current = (0, 0, 0)
+    if parse_agent_version(manifest.version) < current:
+        raise AgentDowngradeError(
+            f"专家 Agent「{manifest.id}」已是 v{existing_version}，"
+            f"拒绝降级覆盖为 v{manifest.version}；确需回滚请先删除再导入"
+        )
+
+
+def agent_health_report(
+    *,
+    agent_id: str,
+    version: str,
+    enabled: bool,
+    capabilities: list[str],
+    allowed_tools: set[str] | frozenset[str],
+    known_tools: set[str],
+    wanted_providers: list[str],
+    known_providers: set[str],
+) -> dict[str, Any]:
+    """热插拔健康检查纯函数：发布状态与工具/渠道引用是否真实存在。"""
+    missing_tools = sorted(t for t in allowed_tools if t not in known_tools)
+    missing_providers = sorted({pid for pid in wanted_providers if pid and pid not in known_providers})
+    if not enabled:
+        status = "disabled"
+    elif missing_tools or missing_providers:
+        status = "degraded"
+    else:
+        status = "healthy"
+    return {
+        "agent_id": agent_id,
+        "version": version,
+        "status": status,
+        "enabled": enabled,
+        "capabilities": list(capabilities),
+        "missing_tools": missing_tools,
+        "missing_providers": missing_providers,
+    }
