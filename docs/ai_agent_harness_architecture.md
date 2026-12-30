@@ -66,7 +66,7 @@ services/ai-service/
 │   ├── main.py                           # FastAPI 装配入口 + BackendPluginRegistry 挂载
 │   ├── config.py                         # 环境变量与性能/安全阈值集中配置
 │   ├── db/
-│   │   ├── models.py                     # tian_ai_db ORM 模型（含 root_tenant_id）
+│   │   └── pg_store.py                 # tian_ai_db 持久化适配器（账本/会话/渠道/专家/eval + RLS）
 │   │   └── ledger.py                     # Append-Only 会话事件账本（批量异步写 + 历史回放）
 │   ├── core/
 │   │   ├── protocols.py                  # 核心 Plugin Protocol 接口契约（鸭子类型，零深层继承）
@@ -220,7 +220,7 @@ class LifecycleHook(Protocol):
 | `ai_hitl_tickets` | `id`, `session_id`, `tenant_id`, `root_tenant_id`, `agent_id`, `acting_on_behalf_of`, `tool_name`, `args_json`, `status`(`PENDING/APPROVED/REJECTED/EXPIRED`), `reviewer_id`, `review_comment`, `result_json`, `expires_at`, `created_at`, `resolved_at` | `(root_tenant_id, status, created_at DESC)` + RLS |
 | `ai_tool_audit_logs` | `id`, `root_tenant_id`, `tenant_id`, `user_id`, `session_id`, `trace_id`, `tool_name`, `decision`, `args_summary`, `duration_ms`, `created_at` | `(root_tenant_id, created_at DESC)` + RLS（Append-Only） |
 
-> **兼容策略**：当 `DATABASE_URL` 未配置或本地无 PG 时保留单元测试 SQLite 模式；生产/Docker 环境强制连 `pgbouncer` → `tian_ai_db`，并通过 Alembic 统一管理迁移。
+> **兼容策略**：生产/Docker 环境强制连 `pgbouncer` → `tian_ai_db`（`AI_DATABASE_URL`，应用角色 + RLS）；SQLite（`AI_DB_PATH`）仅保留本地开发/测试可选。存量 SQLite 数据用 `scripts/migrate_ai_sqlite_to_pg.py` 幂等导入，回滚保留旧文件换回 `AI_DB_PATH`。
 
 ---
 

@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import json
 import os
 import time
@@ -16,7 +18,7 @@ import uuid
 from typing import Any
 
 import httpx
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import Response, StreamingResponse
 from tian_auth_sdk.token import decrypt_field, encrypt_field
 from tian_contracts.ai import HitlApprovalTicket
@@ -25,6 +27,7 @@ from ai_service.adapters.authz_snapshot import IamSnapshotResolver
 from ai_service.adapters.data_qa_engine import Nl2DslQueryEngine
 from ai_service.adapters.ledger_memory import InMemorySessionLedger
 from ai_service.adapters.rag_store import ScopedInMemoryRetriever
+from ai_service.adapters.pg_store import PostgresSessionLedger
 from ai_service.adapters.sqlite_store import SqliteSessionLedger
 from ai_service.adapters.wire_openai import OpenAICompatWireAdapter
 from ai_service.api.harness_schemas import (
@@ -148,14 +151,85 @@ def build_harness_router(
     snapshot_resolver: IamSnapshotResolver | None = None,
 ) -> tuple[APIRouter, HarnessRegistry]:
     """装配默认微内核注册表并返回 (FastAPI Router, HarnessRegistry)。"""
-    router = APIRouter(prefix="/api/v1/ai", tags=["ai-harness"])
+    _load_state: dict[str, Any] = {"loaded": False, "lock": None}
+
+    async def _ensure_loaded() -> None:
+        """首次请求前从持久化层恢复渠道/会话/eval/专家（只跑一次）。
+
+        PG 存储为异步引擎，恢复不能在同步装配期做；改为路由依赖
+        懒加载，恢复完成前任何端点都不执行。恢复与默认种子写入走
+        系统 bypass 作用域（跨集团读取全部存量状态）。闭包变量
+        （providers/sessions/eval_cases/agent_specs 等）在装配期
+        后段赋值，调用时晚绑定已就绪。
+        """
+        if _load_state["loaded"]:
+            return
+        if _load_state["lock"] is None:
+            _load_state["lock"] = asyncio.Lock()
+        async with _load_state["lock"]:
+            if _load_state["loaded"]:
+                return
+            from tian_auth_sdk.rls import system_bypass_scope
+
+            with system_bypass_scope():
+                if store is not None:
+                    if hasattr(store, "init_schema"):
+                        await _store_call("init_schema")
+                    loaded_cases = await _store_call("load_eval_cases")
+                    if loaded_cases:
+                        for cd in loaded_cases:
+                            eval_cases[cd["id"]] = EvalCase(
+                                id=cd["id"],
+                                name=str(cd.get("name") or cd["id"]),
+                                category=cd.get("category", "TOOL"),
+                                prompt=str(cd.get("prompt") or ""),
+                                expected_tools=tuple(cd.get("expected_tools") or ()),
+                                expected_keywords=tuple(cd.get("expected_keywords") or ()),
+                                expect_chart=bool(cd.get("expect_chart", False)),
+                                max_latency_ms=float(cd.get("max_latency_ms", 30000.0)),
+                                reference_answer=str(cd.get("reference_answer") or ""),
+                            )
+                    else:
+                        for c in default_eval_cases:
+                            await _store_call("save_eval_case", c.to_dict())
+                    eval_runs.extend(await _store_call("load_eval_runs", limit=30))
+                    # 恢复所有已保存的模型渠道与会话（容器重启不丢数据）
+                    for pd in await _store_call("load_all_providers"):
+                        providers[pd["id"]] = ProviderRecord(**pd)
+                    for sd in await _store_call("load_all_sessions"):
+                        # 兼容旧表结构缺少 tenant_id 字段的情况，避免重启加载崩溃
+                        sd.setdefault("tenant_id", sd.get("root_tenant_id") or "default")
+                        sessions[sd["id"]] = SessionRecord(**sd)
+                    await _load_agents()
+                else:
+                    for aid, (sp, meta) in default_agent_specs.items():
+                        agent_specs[aid] = sp
+                        agent_meta[aid] = dict(meta)
+            _load_state["loaded"] = True
+
+    router = APIRouter(prefix="/api/v1/ai", tags=["ai-harness"], dependencies=[Depends(_ensure_loaded)])
     # 工具权限/部门/角色只认 IAM 授权快照，禁止硬编码全权限
     authz_resolver = snapshot_resolver or IamSnapshotResolver()
 
     retriever = ScopedInMemoryRetriever()
+    # 存储口径：生产只连 PostgreSQL tian_ai_db（AI_DATABASE_URL）；
+    # SQLite（AI_DB_PATH）仅保留本地开发/测试可选，两者都未设时
+    # 用内存账本。PG 优先，避免双轨并存时数据写错库。
+    ai_database_url = os.getenv("AI_DATABASE_URL", "").strip()
     db_path = os.getenv("AI_DB_PATH", "").strip()
-    sqlite_store: SqliteSessionLedger | None = SqliteSessionLedger(db_path) if db_path else None
-    ledger: Any = sqlite_store if sqlite_store is not None else InMemorySessionLedger()
+    store: Any = None
+    if ai_database_url:
+        store = PostgresSessionLedger(ai_database_url)
+    elif db_path:
+        store = SqliteSessionLedger(db_path)
+    ledger: Any = store if store is not None else InMemorySessionLedger()
+
+    async def _store_call(method: str, *args: Any, **kwargs: Any) -> Any:
+        """统一调用持久化存储：PG 适配器异步、SQLite 适配器同步。"""
+        result = getattr(store, method)(*args, **kwargs)
+        if inspect.isawaitable(result):
+            return await result
+        return result
     audit_hook = InMemoryAuditHook()
     wire_openai = OpenAICompatWireAdapter()
     nl2dsl_engine = Nl2DslQueryEngine()
@@ -242,38 +316,10 @@ def build_harness_router(
     ]
     eval_cases: dict[str, EvalCase] = {c.id: c for c in default_eval_cases}
     eval_runs: list[dict[str, Any]] = []
-    if sqlite_store is not None:
-        loaded_cases = sqlite_store.load_eval_cases()
-        if loaded_cases:
-            for cd in loaded_cases:
-                eval_cases[cd["id"]] = EvalCase(
-                    id=cd["id"],
-                    name=cd["name"],
-                    category=cd.get("category", "TOOL"),
-                    prompt=cd["prompt"],
-                    expected_tools=tuple(cd.get("expected_tools") or ()),
-                    expected_keywords=tuple(cd.get("expected_keywords") or ()),
-                    expect_chart=bool(cd.get("expect_chart", False)),
-                    max_latency_ms=float(cd.get("max_latency_ms", 30000.0)),
-                    reference_answer=str(cd.get("reference_answer") or ""),
-                )
-        else:
-            for c in default_eval_cases:
-                sqlite_store.save_eval_case(c.to_dict())
-        eval_runs.extend(sqlite_store.load_eval_runs(limit=30))
-
-    # 启动时从 SQLite 持久化层恢复所有已保存的模型渠道与会话（容器重启不丢数据）
-    if sqlite_store is not None:
-        for pd in sqlite_store.load_all_providers():
-            providers[pd["id"]] = ProviderRecord(**pd)
-        for sd in sqlite_store.load_all_sessions():
-            # 兼容旧表结构缺少 tenant_id 字段的情况，避免重启加载崩溃
-            sd.setdefault("tenant_id", sd.get("root_tenant_id") or "default")
-            sessions[sd["id"]] = SessionRecord(**sd)
-
-    def _persist_provider(rec: ProviderRecord) -> None:
-        if sqlite_store is not None:
-            sqlite_store.save_provider(
+    async def _persist_provider(rec: ProviderRecord) -> None:
+        if store is not None:
+            await _store_call(
+                "save_provider",
                 {
                     "id": rec.id,
                     "root_tenant_id": rec.root_tenant_id,
@@ -289,9 +335,10 @@ def build_harness_router(
                 }
             )
 
-    def _persist_session(rec: SessionRecord) -> None:
-        if sqlite_store is not None:
-            sqlite_store.save_session(
+    async def _persist_session(rec: SessionRecord) -> None:
+        if store is not None:
+            await _store_call(
+                "save_session",
                 {
                     "id": rec.id,
                     "root_tenant_id": rec.root_tenant_id,
@@ -426,7 +473,7 @@ def build_harness_router(
         if body.is_default:
             for existing in _visible_providers(root_tid):
                 existing.is_default = False
-                _persist_provider(existing)
+                await _persist_provider(existing)
 
         enc_key = encrypt_field(body.api_key.strip(), _enc_key()) if body.api_key.strip() else None
         rec = ProviderRecord(
@@ -442,7 +489,7 @@ def build_harness_router(
             is_default=body.is_default or not _visible_providers(root_tid),
         )
         providers[rec.id] = rec
-        _persist_provider(rec)
+        await _persist_provider(rec)
         return rec.to_public()
 
     @router.put("/providers/{provider_id}")
@@ -463,7 +510,7 @@ def build_harness_router(
         if body.is_default:
             for existing in _visible_providers(root_tid):
                 existing.is_default = existing.id == provider_id
-                _persist_provider(existing)
+                await _persist_provider(existing)
         else:
             rec.is_default = False
 
@@ -476,7 +523,7 @@ def build_harness_router(
         # 编辑时若 API Key 留空，保留原有加密密钥，避免误清空
         if body.api_key.strip():
             rec.api_key_enc = encrypt_field(body.api_key.strip(), _enc_key())
-        _persist_provider(rec)
+        await _persist_provider(rec)
         return rec.to_public()
 
     @router.delete("/providers/{provider_id}")
@@ -486,8 +533,8 @@ def build_harness_router(
         if rec is None or (rec.root_tenant_id is not None and rec.root_tenant_id != root_tid):
             raise HTTPException(status_code=404, detail="模型渠道不存在")
         providers.pop(provider_id, None)
-        if sqlite_store is not None:
-            sqlite_store.delete_provider(provider_id)
+        if store is not None:
+            await _store_call("delete_provider", provider_id)
         return {"deleted": True, "id": provider_id}
 
     @router.post("/providers/{provider_id}/test")
@@ -807,7 +854,7 @@ def build_harness_router(
             enabled_tools=list(body.enabled_tools) if body.enabled_tools is not None else None,
         )
         sessions[sid] = rec
-        _persist_session(rec)
+        await _persist_session(rec)
         return {"id": rec.id, "title": rec.title, "enable_rag": rec.enable_rag, "enabled_tools": rec.enabled_tools}
 
     @router.get("/sessions/{session_id}/events")
@@ -1088,7 +1135,7 @@ def build_harness_router(
                             pass
                     sess.total_tokens += state.total_tokens
                     sess.updated_at = time.time()
-                    _persist_session(sess)
+                    await _persist_session(sess)
                 except Exception as exc:
                     try:
                         queue.put_nowait(("error", {"message": str(exc)}))
@@ -1188,7 +1235,7 @@ def build_harness_router(
             ],
         }
 
-    # ---------- 专职专家 Agent 注册表（SQLite 持久化）与多智能体编排 ----------
+    # ---------- 专职专家 Agent 注册表（持久化）与多智能体编排 ----------
     default_agent_specs = DEFAULT_AGENT_SPECS
 
     agent_specs: dict[str, AgentSpec] = {}
@@ -1251,19 +1298,20 @@ def build_harness_router(
             skills=tuple(d["skills"]),
         )
 
-    def _persist_agent(spec: AgentSpec) -> None:
-        if sqlite_store is not None:
-            sqlite_store.save_agent(_serialize_agent(spec))
+    async def _persist_agent(spec: AgentSpec) -> None:
+        if store is not None:
+            await _store_call("save_agent", _serialize_agent(spec))
 
-    if sqlite_store is not None:
-        loaded_agents = sqlite_store.load_agents()
+    async def _load_agents() -> None:
+        """启动恢复专家 Agent；无存量时种默认专家并落盘。"""
+        loaded_agents = await _store_call("load_agents")
         if loaded_agents:
             for ad in loaded_agents:
                 sp = AgentSpec(
                     id=ad["id"],
-                    name=ad["name"],
-                    role=ad["role"],
-                    system_prompt=ad["system_prompt"],
+                    name=str(ad.get("name") or ad["id"]),
+                    role=str(ad.get("role") or ""),
+                    system_prompt=str(ad.get("system_prompt") or ""),
                     allowed_tools=frozenset(ad.get("allowed_tools") or ()),
                     version=str(ad.get("version") or "1.0.0"),
                     max_steps=int(ad.get("max_steps") or 4),
@@ -1295,12 +1343,7 @@ def build_harness_router(
             for aid, (sp, meta) in default_agent_specs.items():
                 agent_specs[aid] = sp
                 agent_meta[aid] = dict(meta)
-                _persist_agent(sp)
-    else:
-        for aid, (sp, meta) in default_agent_specs.items():
-            agent_specs[aid] = sp
-            agent_meta[aid] = dict(meta)
-
+                await _persist_agent(sp)
     # ---------- Ontology 数据本体 & NL2DSL 受控问数 ----------
     @router.get("/ontology")
     async def list_ontology_entities() -> dict[str, Any]:
@@ -1410,7 +1453,7 @@ def build_harness_router(
         )
         agent_specs[spec.id] = spec
         agent_meta[spec.id] = _meta_from_req(body)
-        _persist_agent(spec)
+        await _persist_agent(spec)
         return _serialize_agent(spec)
 
     @router.post("/agents/upload-package", status_code=status.HTTP_201_CREATED)
@@ -1485,8 +1528,8 @@ def build_harness_router(
                 reference_answer=str(ec_raw.get("reference_answer") or ""),
             )
             eval_cases[ec.id] = ec
-            if sqlite_store is not None:
-                sqlite_store.save_eval_case(ec.to_dict())
+            if store is not None:
+                await _store_call("save_eval_case", ec.to_dict())
             imported_evals += 1
 
         all_tools = set(manifest.allowed_tools) | set(registered_tools)
@@ -1521,7 +1564,7 @@ def build_harness_router(
             "starters": list(manifest.starters),
             "skills": list(manifest.skills),
         }
-        _persist_agent(spec)
+        await _persist_agent(spec)
         return {
             "agent": _serialize_agent(spec),
             "registered_tools": registered_tools,
@@ -1561,7 +1604,7 @@ def build_harness_router(
         )
         agent_specs[agent_id] = spec
         agent_meta[agent_id] = _meta_from_req(body)
-        _persist_agent(spec)
+        await _persist_agent(spec)
         return _serialize_agent(spec)
 
     @router.post("/agents/{agent_id}/publish")
@@ -1572,7 +1615,7 @@ def build_harness_router(
         meta = agent_meta.setdefault(agent_id, {})
         meta["status"] = "PUBLISHED"
         meta["enabled"] = True
-        _persist_agent(spec)
+        await _persist_agent(spec)
         return _serialize_agent(spec)
 
     @router.post("/agents/{agent_id}/unpublish")
@@ -1583,7 +1626,7 @@ def build_harness_router(
         meta = agent_meta.setdefault(agent_id, {})
         meta["status"] = "DRAFT"
         meta["enabled"] = False
-        _persist_agent(spec)
+        await _persist_agent(spec)
         return _serialize_agent(spec)
 
     @router.post("/agents/{agent_id}/toggle")
@@ -1595,7 +1638,7 @@ def build_harness_router(
         next_en = not bool(meta.get("enabled", True))
         meta["enabled"] = next_en
         meta["status"] = "PUBLISHED" if next_en else "DRAFT"
-        _persist_agent(spec)
+        await _persist_agent(spec)
         return _serialize_agent(spec)
 
     @router.get("/agents/{agent_id}/health")
@@ -1829,8 +1872,8 @@ def build_harness_router(
             raise HTTPException(status_code=404, detail="专家 Agent 不存在")
         del agent_specs[agent_id]
         agent_meta.pop(agent_id, None)
-        if sqlite_store is not None:
-            sqlite_store.delete_agent(agent_id)
+        if store is not None:
+            await _store_call("delete_agent", agent_id)
         return {"status": "DELETED", "id": agent_id}
 
     @router.post("/orchestrate")
@@ -1854,7 +1897,7 @@ def build_harness_router(
                 enabled_tools=body.enabled_tools,
             )
             sessions[session_id] = sess
-            _persist_session(sess)
+            await _persist_session(sess)
 
         plain_key = ""
         if prov.api_key_enc:
@@ -1910,7 +1953,7 @@ def build_harness_router(
                 ):
                     yield f"event: {ev.type}\ndata: {json.dumps(ev.data, ensure_ascii=False)}\n\n"
                 sess.updated_at = time.time()
-                _persist_session(sess)
+                await _persist_session(sess)
             except Exception as exc:
                 yield f"event: error\ndata: {json.dumps({'message': str(exc)}, ensure_ascii=False)}\n\n"
 
@@ -1939,8 +1982,8 @@ def build_harness_router(
             reference_answer=body.reference_answer.strip(),
         )
         eval_cases[ec.id] = ec
-        if sqlite_store is not None:
-            sqlite_store.save_eval_case(ec.to_dict())
+        if store is not None:
+            await _store_call("save_eval_case", ec.to_dict())
         return ec.to_dict()
 
     @router.delete("/eval/cases/{case_id}")
@@ -1948,8 +1991,8 @@ def build_harness_router(
         if case_id not in eval_cases:
             raise HTTPException(status_code=404, detail="评测用例不存在")
         del eval_cases[case_id]
-        if sqlite_store is not None:
-            sqlite_store.delete_eval_case(case_id)
+        if store is not None:
+            await _store_call("delete_eval_case", case_id)
         return {"status": "DELETED", "id": case_id}
 
     @router.get("/eval/runs")
@@ -2048,8 +2091,8 @@ def build_harness_router(
         )
         run_dict = summary.to_dict()
         eval_runs.insert(0, run_dict)
-        if sqlite_store is not None:
-            sqlite_store.save_eval_run(run_dict)
+        if store is not None:
+            await _store_call("save_eval_run", run_dict)
         return run_dict
 
     return router, registry

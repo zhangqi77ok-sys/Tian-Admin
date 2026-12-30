@@ -1,4 +1,7 @@
-"""L1 SQLite 持久化适配器（实现 SessionLedger Protocol，并持久化会话与加密模型渠道）。
+"""L1 SQLite 持久化适配器（仅本地开发/测试可选，生产走 PostgreSQL）。
+
+生产口径见 adapters/pg_store.py（tian_ai_db + RLS）；本适配器
+只在显式设置 AI_DB_PATH 且未设 AI_DATABASE_URL 时启用。
 
 特点：
 - 零额外第三方依赖（Python 标准库 `sqlite3` + WAL 模式）；

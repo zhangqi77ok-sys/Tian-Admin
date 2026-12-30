@@ -143,9 +143,10 @@ def _mask_url(url: str) -> str:
 # 应用角色需要授权的业务库（init-dbs.sql 创建）；IAM 库名以
 # IAM_DATABASE_URL 为准，其余按固定名探测，缺失时跳过并告警。
 APP_DATABASES = ("tian_iot_db", "tian_ai_db")
-# 需要应用角色自行建表的库（create_all）；IAM 表由迁移以属主身份
+# 需要应用角色自行建表的库（IoT create_all、AI 账本 DDL）；
+# IAM 表由迁移以属主身份
 # 创建，应用角色只给 DML，不给建表权。
-APP_CREATE_SCHEMA_DATABASES = frozenset({"tian_iot_db"})
+APP_CREATE_SCHEMA_DATABASES = frozenset({"tian_iot_db", "tian_ai_db"})
 _ROLE_NAME_RE = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 
 

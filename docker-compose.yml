@@ -211,7 +211,10 @@ services:
       NATS_URL: nats://nats:4222
       IAM_SERVICE_URL: http://iam-service:8001
       IOT_SERVICE_URL: http://iot-service:8002
-      AI_DB_PATH: /app/data/ai/harness.db
+      # AI 状态（事件账本/会话/渠道/专家/eval）统一落 PostgreSQL
+      # tian_ai_db，经 PgBouncer 以应用角色连接并受 RLS 约束；
+      # 不再使用本地 SQLite（双轨已消灭，存量迁移见 README）。
+      AI_DATABASE_URL: postgresql+asyncpg://${APP_DB_USER:-tian_app}:${APP_DB_PASSWORD:?APP_DB_PASSWORD_required_see_env_example}@pgbouncer:5432/tian_ai_db
       HTTP_PROXY: ${AI_HTTP_PROXY:-}
       HTTPS_PROXY: ${AI_HTTPS_PROXY:-}
       NO_PROXY: ${AI_NO_PROXY:-localhost,127.0.0.1,iam-service,iot-service,valkey,nats,postgres,pgbouncer}
@@ -220,9 +223,11 @@ services:
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:?INTERNAL_AUTH_SECRET_required_see_env_example}
     ports:
       - "${AI_PORT:-8006}:8006"
-    volumes:
-      - ai_data:/app/data/ai
     depends_on:
+      db-migrator:
+        condition: service_completed_successfully
+      pgbouncer:
+        condition: service_started
       valkey:
         condition: service_healthy
       nats:
@@ -345,4 +350,3 @@ volumes:
   rustfs_data:
   iot_plugins:
   mosquitto_data:
-  ai_data:

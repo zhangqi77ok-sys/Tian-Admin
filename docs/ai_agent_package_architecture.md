@@ -66,7 +66,7 @@ flowchart TB
     end
 
     subgraph L1["L1 持久化与协议适配层 (adapters/)"]
-        A_SQLite["SqliteSessionLedger (ai_agents / ai_sessions / ai_eval_*)"]
+        A_PG["PostgresSessionLedger tian_ai_db (ai_agents / ai_sessions / ai_eval_*)"]
         A_Authz["IAM AuthzSnapshotResolver (零信任权限快照)"]
         A_Wire["OpenAICompatWireAdapter (vLLM / Ollama / GLM / DeepSeek / Gemini)"]
         A_DSL["Nl2DslQueryEngine (数据本体只读问数)"]
@@ -77,7 +77,7 @@ flowchart TB
     UI_Chat --> API_Chat
 
     API_Pkg --> K_Pkg
-    API_Life --> K_Reg & A_SQLite
+    API_Life --> K_Reg & A_PG
     API_Chat --> K_Pipe & K_Orch
 
     K_Pkg --> K_Reg
@@ -85,7 +85,7 @@ flowchart TB
     K_Orch --> K_Pipe
 
     P_Tools --> A_DSL
-    K_Pipe --> A_Wire & A_SQLite
+    K_Pipe --> A_Wire & A_PG
     API_Chat --> A_Authz
 ```
 
@@ -220,7 +220,7 @@ sequenceDiagram
 
 | 维度 | 当前阶段（单节点生产可用） | 千万级多副本演进（零代码改写 L0） |
 | :--- | :--- | :--- |
-| **专家存储** | `SqliteSessionLedger`（`ai_agents` 表，WAL + 复合索引） | 替换 L1 适配器为 PostgreSQL，L0 `AgentPackageManifest` 零改动 |
+| **专家存储** | `PostgresSessionLedger`（tian_ai_db `ai_agents` 表，RLS） | 已完成：L1 适配器迁 PostgreSQL，L0 `AgentPackageManifest` 零改动；SQLite 仅本地开发/测试可选 |
 | **热插拔广播** | 单进程内存 `agent_specs` + `registry` 即时更新 | 发布/上传/卸载时发 NATS `ai.agent.changed` 事件，所有副本秒级热刷新 |
 | **知识库过滤** | 专家声明 `knowledge_categories`，检索层按分类过滤 | 向量库（pgvector / Qdrant）Metadata Filter 原生下推 |
 | **复杂代码工具** | 声明式 HTTP 工具 + 外部标准 MCP Server | 保持进程外 MCP 隔离，永不污染主推理进程稳定性 |
@@ -233,7 +233,7 @@ sequenceDiagram
    - `core/agent_pkg.py`（`.zip` 6 道安全闸门解析 + 双向打包导出，AST 零依赖校验通过）
    - `plugins/context_expert_catalog.py`（L1 渐进式披露目录：向主 Agent 注入所有已发布专家的轻量 `id + name + role`，热上传发布后秒级可发现）
    - `plugins/tools_delegate.py`（元工具 `agent.delegate(agent_id, task)`：主 Agent 自动下发任务给已发布专家，隔离沙箱运行、剥离 `agent.delegate` 防递归、强制 OBO 权限交集、透传子专家 `chart` 与协作状态事件）
-   - `adapters/sqlite_store.py`（`ai_agents` 持久化）
+   - `adapters/pg_store.py`（`ai_agents` 等 AI 状态持久化，tian_ai_db + RLS）
    - `api/harness_router.py`（`upload-package`、`export-package`、`publish/unpublish`、`preview-chat`、`chat_stream` 专家直达与主 Agent 自动发现下发）
 2. **阶段 2 · 前端 Studio 工作台与 `@` 唤起对话**
    - `AiAgentsPanel.tsx`：升级为「专家广场 + 上传/导出 `.zip` + 左右双栏 Studio 实时调试台」
