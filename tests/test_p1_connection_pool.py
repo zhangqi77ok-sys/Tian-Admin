@@ -65,8 +65,6 @@ async def test_iam_engine_uses_unified_pool() -> None:
 def test_all_services_use_unified_pool_and_pgbouncer() -> None:
     sources = [
         "services/iam-service/src/iam_service/database.py",
-        "services/form-service/src/form_service/main.py",
-        "services/workflow-service/src/workflow_service/main.py",
         "services/iot-service/src/iot_service/main.py",
         "libs/tian-kernel/src/tian_kernel/storage_router.py",
         "libs/tian-auth-sdk/src/tian_auth_sdk/sharding.py",
@@ -77,8 +75,6 @@ def test_all_services_use_unified_pool_and_pgbouncer() -> None:
 
     compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
     for svc, var in [
-        ("form-service", "FORM_DATABASE_URL"),
-        ("workflow-service", "WORKFLOW_DATABASE_URL"),
         ("iam-service", "IAM_DATABASE_URL"),
         ("iot-service", "IOT_DATABASE_URL"),
     ]:

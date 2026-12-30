@@ -13,7 +13,6 @@ from typing import Any
 import httpx
 
 WEB = "http://127.0.0.1:5173"
-APISIX = "http://127.0.0.1:9080"
 MQTT_HOST = "127.0.0.1"
 MQTT_PORT = 1883
 
@@ -85,9 +84,7 @@ def auth_hdr(tokens: dict[str, Any]) -> dict[str, str]:
 
 def main() -> int:
     t0 = time.perf_counter()
-    with httpx.Client(base_url=WEB, timeout=20.0, trust_env=False) as web, httpx.Client(
-        base_url=APISIX, timeout=20.0, trust_env=False
-    ) as gw:
+    with httpx.Client(base_url=WEB, timeout=20.0, trust_env=False) as web:
         tokens = login(web)
         hdr = auth_hdr(tokens)
         tenant_id = tokens["effective_tenant_id"]
@@ -371,192 +368,6 @@ def main() -> int:
             )
         else:
             record("1.13 Delegate/transfer reassigns pending todo", False, "no transfer todo")
-
-        # ------------------------------------------------------------------
-        # 2. v2 form/workflow engines via APISIX + dedicated DBs
-        # ------------------------------------------------------------------
-        v2_form_key = f"v2f_{suffix}"
-        v2_wf_key = f"v2w_{suffix}"
-        r_v2_nginx = web.get("/form-v2-api/healthz")
-        nginx_is_json = "application/json" in (r_v2_nginx.headers.get("content-type") or "")
-        record(
-            "2.1 Nginx proxies /form-v2-api to form-service",
-            r_v2_nginx.status_code == 200 and nginx_is_json and r_v2_nginx.json().get("service") == "form-service",
-            f"status={r_v2_nginx.status_code} ctype={r_v2_nginx.headers.get('content-type')} body={r_v2_nginx.text[:80]!r}",
-        )
-        r_v2_wf_nginx = web.get("/workflow-v2-api/healthz")
-        wf_nginx_json = "application/json" in (r_v2_wf_nginx.headers.get("content-type") or "")
-        record(
-            "2.2 Nginx proxies /workflow-v2-api to workflow-service",
-            r_v2_wf_nginx.status_code == 200 and wf_nginx_json and r_v2_wf_nginx.json().get("service") == "workflow-service",
-            f"status={r_v2_wf_nginx.status_code} ctype={r_v2_wf_nginx.headers.get('content-type')}",
-        )
-
-        r_v2_def = gw.post(
-            "/form-v2-api/api/v1/forms/definitions",
-            json={
-                "tenant_id": tenant_id,
-                "root_tenant_id": tokens["root_tenant_id"],
-                "form_key": v2_form_key,
-                "title": "v2 弹性槽位表单",
-                "json_schema": {
-                    "type": "object",
-                    "properties": {
-                        "dept": {"type": "string"},
-                        "qty": {"type": "number"},
-                        "price": {"type": "number"},
-                        "total": {"type": "number"},
-                    },
-                    "required": ["dept", "qty", "price"],
-                },
-                "index_mapping": {"str_slots": {"str_1": "dept"}, "num_slots": {"num_1": "total"}, "dt_slots": {}},
-                "formula_rules": {"total": "round(qty * price, 2)"},
-            },
-        )
-        record("2.3 APISIX create v2 form definition on tian_form_db", r_v2_def.status_code == 201, f"status={r_v2_def.status_code} {r_v2_def.text[:180]}")
-
-        r_v2_wf = gw.post(
-            "/workflow-v2-api/api/v1/workflows/definitions",
-            json={
-                "tenant_id": tenant_id,
-                "root_tenant_id": tokens["root_tenant_id"],
-                "wf_key": v2_wf_key,
-                "name": "v2 审批流",
-                "form_key": v2_form_key,
-                "graph_dsl": {
-                    "nodes": [
-                        {"id": "n_start", "type": "start", "data": {"label": "开始"}},
-                        {
-                            "id": "n_mgr",
-                            "type": "approval",
-                            "data": {"label": "经理审批", "assignees": [approver_id], "approval_mode": "OR_SIGN"},
-                        },
-                        {"id": "n_end", "type": "end", "data": {"label": "结束"}},
-                    ],
-                    "edges": [
-                        {"source": "n_start", "target": "n_mgr"},
-                        {"source": "n_mgr", "target": "n_end"},
-                    ],
-                },
-            },
-        )
-        record("2.4 APISIX create v2 workflow definition on tian_workflow_db", r_v2_wf.status_code == 201, f"status={r_v2_wf.status_code} {r_v2_wf.text[:180]}")
-
-        r_v2_rec = gw.post(
-            "/form-v2-api/api/v1/forms/records",
-            json={
-                "tenant_id": tenant_id,
-                "root_tenant_id": tokens["root_tenant_id"],
-                "form_key": v2_form_key,
-                "title": "v2 事件驱动单据",
-                "reporter_id": user_id,
-                "form_data": {"dept": "R&D", "qty": 2, "price": 125.0},
-                "start_workflow": True,
-                "wf_key": v2_wf_key,
-            },
-        )
-        v2_rec = r_v2_rec.json() if r_v2_rec.status_code == 201 else {}
-        record(
-            "2.5 v2 form submit computes formula + slots",
-            r_v2_rec.status_code == 201
-            and v2_rec.get("form_data", {}).get("total") == 250.0
-            and v2_rec.get("slots", {}).get("str_1") == "R&D"
-            and v2_rec.get("slots", {}).get("num_1") == 250.0,
-            f"status={r_v2_rec.status_code} {r_v2_rec.text[:200]}",
-        )
-
-        time.sleep(1.0)
-        r_v2_todo = gw.get(
-            "/workflow-v2-api/api/v1/workflows/tasks/todo",
-            params={"tenant_id": tenant_id, "assignee_id": approver_id},
-        )
-        v2_todos = [
-            t
-            for t in (r_v2_todo.json() if r_v2_todo.status_code == 200 else [])
-            if t.get("biz_id") == v2_rec.get("id")
-        ]
-        record(
-            "2.6 v2 form submit event starts workflow todo across services",
-            bool(v2_todos),
-            f"todo_status={r_v2_todo.status_code} matched={len(v2_todos)} total={len(r_v2_todo.json()) if r_v2_todo.status_code==200 else 'n/a'}",
-        )
-
-        if v2_todos:
-            r_v2_act = gw.post(
-                f"/workflow-v2-api/api/v1/workflows/tasks/{v2_todos[0]['id']}/action",
-                json={"tenant_id": tenant_id, "actor_id": approver_id, "action": "APPROVE", "comment": "v2 ok"},
-            )
-            time.sleep(0.8)
-            r_v2_got = gw.get(
-                f"/form-v2-api/api/v1/forms/records/{v2_rec.get('id')}",
-                params={"tenant_id": tenant_id, "root_tenant_id": tokens["root_tenant_id"]},
-            )
-            record(
-                "2.7 v2 approve writes form biz_status back via event",
-                r_v2_act.status_code == 200
-                and r_v2_got.status_code == 200
-                and r_v2_got.json().get("biz_status") == "APPROVED",
-                f"act={r_v2_act.status_code} rec={r_v2_got.status_code} biz={r_v2_got.json().get('biz_status') if r_v2_got.status_code==200 else r_v2_got.text[:120]}",
-            )
-        else:
-            # Direct start fallback to still exercise v2 engines independently
-            r_direct = gw.post(
-                "/workflow-v2-api/api/v1/workflows/instances",
-                json={
-                    "tenant_id": tenant_id,
-                    "root_tenant_id": tokens["root_tenant_id"],
-                    "wf_key": v2_wf_key,
-                    "biz_type": "FORM_RECORD",
-                    "biz_id": v2_rec.get("id") or f"missing-{suffix}",
-                    "title": "v2 直连发起",
-                    "initiator_id": user_id,
-                    "variables": {},
-                },
-            )
-            record(
-                "2.7 v2 approve writes form biz_status back via event",
-                False,
-                f"event path broken; direct start status={r_direct.status_code} {r_direct.text[:160]}",
-            )
-
-        r_v2_list = gw.get(
-            "/form-v2-api/api/v1/forms/records",
-            params={"tenant_id": tenant_id, "form_key": v2_form_key, "str_1": "R&D", "num_1_gte": 200},
-        )
-        record(
-            "2.8 v2 elastic slot query on dedicated form DB",
-            r_v2_list.status_code == 200 and r_v2_list.json().get("total", 0) >= 1,
-            f"status={r_v2_list.status_code} {r_v2_list.text[:160]}",
-        )
-
-        # Console-style DSL against v2 engine (assigneeIds vs assignees)
-        r_v2_console_dsl = gw.post(
-            "/workflow-v2-api/api/v1/workflows/definitions",
-            json={
-                "tenant_id": tenant_id,
-                "wf_key": f"v2c_{suffix}",
-                "name": "console dsl",
-                "graph_dsl": graph,
-            },
-        )
-        r_v2_console_start = gw.post(
-            "/workflow-v2-api/api/v1/workflows/instances",
-            json={
-                "tenant_id": tenant_id,
-                "wf_key": f"v2c_{suffix}",
-                "biz_type": "FORM_RECORD",
-                "biz_id": f"console-{suffix}",
-                "title": "console dsl start",
-                "initiator_id": user_id,
-                "variables": {},
-            },
-        )
-        started_tasks = (r_v2_console_start.json() or {}).get("tasks") if r_v2_console_start.status_code in (200, 201) else []
-        record(
-            "2.9 v2 engine accepts console graph DSL assigneeIds",
-            r_v2_console_dsl.status_code == 201 and bool(started_tasks),
-            f"def={r_v2_console_dsl.status_code} start={r_v2_console_start.status_code} tasks={started_tasks} {r_v2_console_start.text[:160]}",
-        )
 
         # ------------------------------------------------------------------
         # 3. Live MQTT broker pipeline

@@ -172,69 +172,6 @@ services:
       timeout: 5s
       retries: 12
 
-  form-service:
-    build:
-      context: .
-      dockerfile: Dockerfile.backend
-    container_name: tian-form-service
-    profiles: ["v2-split"]
-    restart: unless-stopped
-    command: ["uvicorn", "form_service.asgi:app", "--host", "0.0.0.0", "--port", "8003"]
-    environment:
-      FORM_DATABASE_URL: postgresql+asyncpg://${APP_DB_USER:-tian_app}:${APP_DB_PASSWORD:?APP_DB_PASSWORD_required_see_env_example}@pgbouncer:5432/tian_form_db
-      AUTO_CREATE_SCHEMA: "true"
-      NATS_URL: nats://nats:4222
-      SERVICE_AUTH_REQUIRED: ${SERVICE_AUTH_REQUIRED:-true}
-      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET_required_see_env_example}
-      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:?INTERNAL_AUTH_SECRET_required_see_env_example}
-    ports:
-      - "${FORM_PORT:-8003}:8003"
-    depends_on:
-      db-migrator:
-        condition: service_completed_successfully
-      postgres:
-        condition: service_healthy
-      pgbouncer:
-        condition: service_started
-      nats:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/healthz', timeout=3)"]
-      interval: 5s
-      timeout: 5s
-      retries: 12
-
-  workflow-service:
-    build:
-      context: .
-      dockerfile: Dockerfile.backend
-    container_name: tian-workflow-service
-    profiles: ["v2-split"]
-    restart: unless-stopped
-    command: ["uvicorn", "workflow_service.asgi:app", "--host", "0.0.0.0", "--port", "8004"]
-    environment:
-      WORKFLOW_DATABASE_URL: postgresql+asyncpg://${APP_DB_USER:-tian_app}:${APP_DB_PASSWORD:?APP_DB_PASSWORD_required_see_env_example}@pgbouncer:5432/tian_workflow_db
-      AUTO_CREATE_SCHEMA: "true"
-      NATS_URL: nats://nats:4222
-      SERVICE_AUTH_REQUIRED: ${SERVICE_AUTH_REQUIRED:-true}
-      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET_required_see_env_example}
-      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:?INTERNAL_AUTH_SECRET_required_see_env_example}
-    ports:
-      - "${WORKFLOW_PORT:-8004}:8004"
-    depends_on:
-      db-migrator:
-        condition: service_completed_successfully
-      postgres:
-        condition: service_healthy
-      pgbouncer:
-        condition: service_started
-      nats:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8004/healthz', timeout=3)"]
-      interval: 5s
-      timeout: 5s
-      retries: 12
 
   scheduler-service:
     build:

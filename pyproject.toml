@@ -12,8 +12,6 @@ dev = [
     "tian-contracts",
     "tian-kernel",
     "iam-service",
-    "form-service",
-    "workflow-service",
     "scheduler-service",
     "ai-service",
     "iot-service",
@@ -35,8 +33,6 @@ members = [
     "libs/tian-contracts",
     "libs/tian-kernel",
     "services/iam-service",
-    "services/form-service",
-    "services/workflow-service",
     "services/scheduler-service",
     "services/ai-service",
     "services/iot-service",
@@ -48,8 +44,6 @@ tian-auth-sdk = { workspace = true }
 tian-contracts = { workspace = true }
 tian-kernel = { workspace = true }
 iam-service = { workspace = true }
-form-service = { workspace = true }
-workflow-service = { workspace = true }
 scheduler-service = { workspace = true }
 ai-service = { workspace = true }
 iot-service = { workspace = true }

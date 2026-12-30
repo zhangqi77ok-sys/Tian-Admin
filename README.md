@@ -31,8 +31,6 @@ flowchart TB
     GW["APISIX 网关 :9080"]
     IAM["iam-service :8001<br/>租户 / 组织 / 认证 / RBAC / 审计"]
     IOT["iot-service :8002<br/>设备 / TSL / 遥测"]
-    FORM["form-service :8003<br/>动态表单（v2-split）"]
-    WF["workflow-service :8004<br/>审批工作流（v2-split）"]
     SCH["scheduler-service :8005<br/>定时任务"]
     AI["ai-service :8006<br/>AI 助手"]
     PG[("PostgreSQL 16<br/>+ PgBouncer :6432")]
@@ -42,11 +40,9 @@ flowchart TB
     MQTT["Mosquitto MQTT :1883"]
 
     WEB --> GW
-    GW --> IAM & IOT & FORM & WF & SCH & AI
+    GW --> IAM & IOT & SCH & AI
     IAM --> PG & VK & NATS & S3
     IOT --> PG & VK & MQTT
-    FORM --> PG & NATS
-    WF --> PG & NATS
     SCH --> VK & NATS
     AI --> IAM & IOT
 ```
@@ -78,9 +74,6 @@ docker compose up --build
 可选 profile 与演示数据：
 
 ```bash
-# 独立部署的表单 / 工作流服务（:8003 / :8004）
-docker compose --profile v2-split up --build
-
 # Jaeger 可观测性 UI（http://localhost:16686）
 docker compose --profile observability up --build
 
@@ -115,8 +108,6 @@ npm run dev
 | `web` | 5173 | React 管理控制台（Nginx） | ✅ |
 | `iam-service` | 8001 | 租户/组织/用户/认证/RBAC/审计/追踪，内嵌表单与工作流 | ✅ |
 | `iot-service` | 8002 | 设备、TSL 物模型、遥测、MQTT 接入 | ✅ |
-| `form-service` | 8003 | 独立动态表单服务 | profile `v2-split` |
-| `workflow-service` | 8004 | 独立审批工作流服务 | profile `v2-split` |
 | `scheduler-service` | 8005 | 定时任务调度 | ✅ |
 | `ai-service` | 8006 | AI 助手与模型渠道 | ✅ |
 | `async-worker` | — | 异步任务/导出/RAG 切分组件（无 HTTP 端口，未纳入 Compose） | — |
@@ -156,8 +147,6 @@ uv run python scripts/migrate_all.py --check
 ├── services/
 │   ├── iam-service/       # IAM 控制平面（Alembic 迁移在 alembic/）
 │   ├── iot-service/       # IoT 设备与遥测
-│   ├── form-service/      # 独立表单服务（v2-split）
-│   ├── workflow-service/  # 独立工作流服务（v2-split）
 │   ├── scheduler-service/ # 定时任务
 │   ├── ai-service/        # AI 助手
 │   └── async-worker/      # 异步任务组件

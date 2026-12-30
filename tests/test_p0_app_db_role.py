@@ -41,8 +41,6 @@ def test_compose_app_services_use_app_role_not_superuser() -> None:
     app_urls = {
         "iam-service": "IAM_DATABASE_URL",
         "iot-service": "IOT_DATABASE_URL",
-        "form-service": "FORM_DATABASE_URL",
-        "workflow-service": "WORKFLOW_DATABASE_URL",
         "iot-simulator": "IOT_DATABASE_URL",
     }
     for service, env_name in app_urls.items():
@@ -61,7 +59,7 @@ def test_compose_app_services_use_app_role_not_superuser() -> None:
     assert "${PGBOUNCER_AUTH_PASSWORD:?" in migrator["PGBOUNCER_AUTH_PASSWORD"]
 
     # 应用服务必须等迁移器完成（角色与授权就绪）后才启动。
-    for service in ("iam-service", "iot-service", "form-service", "workflow-service"):
+    for service in ("iam-service", "iot-service"):
         depends = services[service]["depends_on"]
         assert depends["db-migrator"]["condition"] == "service_completed_successfully", service
 

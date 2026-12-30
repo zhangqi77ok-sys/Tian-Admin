@@ -1,9 +1,8 @@
 """P2 拓扑决策守卫：表单/工作流只有 IAM 内嵌版是事实来源。
 
-独立 form-service/workflow-service 与 IAM 内嵌版是双实现：前端只走
-/iam-api，独立服务只在 Compose 的 v2-split profile 下启动。本测试锁住
-ADR 0001 的决策与现状事实，防止新代码再往独立服务接线、或默认启动
-把双库割裂带回来。删除独立服务的分阶段计划见 ADR。
+独立 form-service/workflow-service 已按 ADR 0001 阶段 C 删除，表单/
+工作流只有 IAM 内嵌版。本测试锁住单实现现状，防止双实现、v2 路由或
+独立库被重新接回来。
 """
 
 from __future__ import annotations
@@ -36,13 +35,16 @@ def test_frontend_only_calls_iam_embedded_form_workflow() -> None:
     assert not offenders, "前端出现独立服务直连：\n" + "\n".join(offenders)
 
 
-def test_standalone_services_stay_behind_v2_split_profile() -> None:
-    """独立服务不得进入默认启动：Compose 中必须带 v2-split profile。"""
-    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+def test_standalone_services_are_deleted() -> None:
+    """阶段 C：独立服务本体、Compose 服务与 workspace 成员均已删除。"""
     for service in ("form-service", "workflow-service"):
-        block = re.search(rf"^  {service}:\n(.*?)(?=^  \S|\Z)", compose, re.M | re.S)
-        assert block, f"Compose 缺 {service}（删除时同步改本测试与 ADR）"
-        assert 'profiles: ["v2-split"]' in block.group(1), f"{service} 已进入默认启动"
+        assert not (ROOT / "services" / service).exists(), f"services/{service} 仍存在"
+    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "v2-split" not in compose, "Compose 仍有 v2-split profile"
+    assert not re.search(r"^  (form|workflow)-service:", compose, re.M), "Compose 仍有独立服务"
+    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert "form-service" not in pyproject, "workspace 仍含 form-service"
+    assert "workflow-service" not in pyproject, "workspace 仍含 workflow-service"
 
 
 def test_gateway_and_dev_server_have_no_v2_routes() -> None:

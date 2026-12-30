@@ -1,4 +1,4 @@
-# ADR 0001：表单与工作流拓扑——IAM 内嵌版为唯一事实来源，独立服务冻结待删
+# ADR 0001：表单与工作流拓扑——IAM 内嵌版为唯一事实来源，独立服务已删除
 
 - 状态：已接受（2026-12-29）
 - 范围：`services/form-service`、`services/workflow-service` 与 IAM 内嵌的
@@ -45,7 +45,8 @@ Outbox。它们将来若需要，应作为 IAM 内模块/组件落地，而不�
    - 阶段 C：删除 `services/form-service`、`services/workflow-service`、
      Compose 的 v2-split 服务、workspace 成员与相关测试（下游 ctx 测试中
      针对独立服务的部分随之删除，IAM 版守卫测试保留）；README 与架构文档
-     同步为单实现口径。
+     同步为单实现口径。（已完成，2026-12-29：独立服务、Compose
+     v2-split、workspace 成员、独立库初始化与相关测试均已删除）
    - 删除前若发现有真实部署在用 v2 路由，先做数据迁移评估再删，不静默丢数据。
 4. **重新拆分的触发条件**（满足任一再写新 ADR 评估）：表单单据或工作流实例
    的写入量使 IAM 库成为可测瓶颈；出现必须独立扩缩/独立发布的组织边界；

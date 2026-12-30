@@ -1,7 +1,7 @@
 # Tian-Admin Backend v2 Architecture Blueprint (Clean-Slate Pure Python)
 
 > 拓扑决策更新（2026-12-29）：表单/工作流以 IAM 内嵌版为唯一事实来源，
-> 独立 form-service/workflow-service 已冻结待删，见
+> 独立 form-service/workflow-service 已删除（ADR 阶段 C），见
 > [ADR 0001](adr/0001-form-workflow-topology.md)。本文的五服务拆分描述
 > 为历史蓝图，不再是演进方向。
 
