@@ -61,7 +61,7 @@ from ai_service.core.agent_pkg import (
     AgentPackageManifest,
     export_agent_zip,
     AgentDowngradeError,
-    agent_health_report,
+    agent_health_report, filter_agent_catalog,
     ensure_agent_upgrade,
     parse_agent_zip,
     render_prompt_variables,
@@ -1433,11 +1433,11 @@ def build_harness_router(
         }
 
     @router.get("/agents")
-    async def list_agents(only_enabled: bool = False) -> list[dict[str, Any]]:
+    async def list_agents(only_enabled: bool = False, capability: str = "", category: str = "",
+                          keyword: str = "") -> list[dict[str, Any]]:  # 目录检索：三条件 AND
         items = [_serialize_agent(s) for s in agent_specs.values()]
-        if only_enabled:
-            items = [it for it in items if it.get("enabled", True)]
-        return items
+        items = [it for it in items if it.get("enabled", True)] if only_enabled else items
+        return filter_agent_catalog(items, capability=capability, category=category, keyword=keyword)
 
     @router.post("/agents", status_code=status.HTTP_201_CREATED)
     async def create_agent(body: AgentSpecCreateRequest) -> dict[str, Any]:

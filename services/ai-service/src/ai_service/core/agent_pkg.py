@@ -445,3 +445,30 @@ def agent_health_report(
         "missing_tools": missing_tools,
         "missing_providers": missing_providers,
     }
+
+
+def filter_agent_catalog(
+    items: list[dict[str, Any]],
+    *,
+    capability: str = "",
+    category: str = "",
+    keyword: str = "",
+) -> list[dict[str, Any]]:
+    """Agent 目录检索纯函数：多条件 AND，均不区分大小写。
+
+    capability 对声明能力精确匹配（热插拔按能力找专家），category 精确
+    匹配分类，keyword 模糊匹配 id/name/role；空条件不参与过滤。
+    """
+    cap, cat, kw = capability.strip().lower(), category.strip().lower(), keyword.strip().lower()
+    out: list[dict[str, Any]] = []
+    for it in items:
+        if cap and cap not in {str(c).lower() for c in it.get("capabilities") or []}:
+            continue
+        if cat and str(it.get("category") or "").lower() != cat:
+            continue
+        if kw and kw not in " ".join(
+            str(it.get(k) or "") for k in ("id", "name", "role")
+        ).lower():
+            continue
+        out.append(it)
+    return out
