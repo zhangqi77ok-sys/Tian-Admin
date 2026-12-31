@@ -633,6 +633,13 @@ async def _seed_demo_data_inner(app: FastAPI) -> dict[str, Any]:
                 description="只读查看用户账号统计",
             ),
             PermissionCreate(
+                code="sys:wf:task",
+                service_name="ai-service",
+                perm_type=PermType.MCP_TOOL,
+                risk_tier=RiskTier.L0_READ,
+                description="AI 工具只读查询本人待办审批任务",
+            ),
+            PermissionCreate(
                 code="iam:monitor:audit",
                 service_name="iam-service",
                 perm_type=PermType.MENU,
@@ -678,6 +685,7 @@ async def _seed_demo_data_inner(app: FastAPI) -> dict[str, Any]:
                     "iam:monitor:trace",
                     "iam:monitor:audit",
                     "forms:record:read",
+                    "sys:wf:task",
                     "forms:record:write",
                     "data_qa:query",
                     "iot:device:read",
@@ -714,6 +722,7 @@ async def _seed_demo_data_inner(app: FastAPI) -> dict[str, Any]:
                     "ehs:ai:copilot",
                     "iam:monitor:trace",
                     "forms:record:read",
+                    "sys:wf:task",
                     "forms:record:write",
                     "data_qa:query",
                     "iot:device:read",
@@ -779,6 +788,10 @@ async def _seed_demo_data_inner(app: FastAPI) -> dict[str, Any]:
                     "iam:role:manage",
                     "iam:monitor:trace",
                     "iam:monitor:audit",
+                    "forms:record:read",
+                    "sys:wf:task",
+                    "iot:device:read",
+                    "iam:user:read",
                 ],
                 data_scopes=[
                     RoleDataScopeInput(

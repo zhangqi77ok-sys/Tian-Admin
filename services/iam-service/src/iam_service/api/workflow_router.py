@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -832,7 +832,7 @@ async def _list_tasks_by_status(
     ctx: TenantContext | None = None,
     limit: int = 100,
     offset: int = 0,
-) -> list[WfTaskOut]:
+) -> tuple[list[WfTaskOut], int]:
     stmt = (
         select(WfTask, WfInstance)
         .join(WfInstance, WfTask.instance_id == WfInstance.id)
@@ -847,6 +847,9 @@ async def _list_tasks_by_status(
         )
     elif assignee_id:
         stmt = stmt.where(WfTask.assignee_id == assignee_id)
+    total = (
+        await session.execute(select(func.count()).select_from(stmt.subquery()))
+    ).scalar_one()
     stmt = stmt.limit(limit).offset(offset)
     rows = list((await session.execute(stmt)).all())
     names = await _user_name_map(session, {t.assignee_id for t, _ in rows})
@@ -870,11 +873,12 @@ async def _list_tasks_by_status(
             biz_id=inst.biz_id,
         )
         for t, inst in rows
-    ]
+    ], int(total)
 
 
 @router.get("/tasks/todo", response_model=list[WfTaskOut])
 async def list_todo_tasks(
+    response: Response,
     assignee_id: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
@@ -882,11 +886,16 @@ async def list_todo_tasks(
     session: AsyncSession = Depends(get_session),
 ) -> list[WfTaskOut]:
     ensure_authenticated_or_dev(ctx)
-    return await _list_tasks_by_status(session, assignee_id, ("PENDING",), ctx, limit, offset)
+    rows, total = await _list_tasks_by_status(
+        session, assignee_id, ("PENDING",), ctx, limit, offset
+    )
+    response.headers["X-Total-Count"] = str(total)
+    return rows
 
 
 @router.get("/tasks/done", response_model=list[WfTaskOut])
 async def list_done_tasks(
+    response: Response,
     assignee_id: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
@@ -894,9 +903,11 @@ async def list_done_tasks(
     session: AsyncSession = Depends(get_session),
 ) -> list[WfTaskOut]:
     ensure_authenticated_or_dev(ctx)
-    return await _list_tasks_by_status(
+    rows, total = await _list_tasks_by_status(
         session, assignee_id, ("APPROVED", "REJECTED", "DELEGATED"), ctx, limit, offset
     )
+    response.headers["X-Total-Count"] = str(total)
+    return rows
 
 
 @router.post("/tasks/{task_id}/action", response_model=WfInstanceOut)

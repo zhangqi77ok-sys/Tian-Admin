@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from tian_auth_sdk.token import blind_index_hmac, decrypt_field, encrypt_field
 
@@ -699,16 +699,39 @@ class OrgService:
         *,
         tenant_id: str | None = None,
         root_tenant_id: str | None = None,
-    ) -> list[User]:
-        """List users optionally filtered by tenant_id or root_tenant_id."""
-        stmt = select(User)
+        keyword: str | None = None,
+        limit: int = 500,
+        offset: int = 0,
+    ) -> tuple[list[User], int]:
+        """分页列用户并返回总数（业务数据集暴露无界全量问题后收口）。
+
+        keyword 按用户名/显示名模糊匹配（AI 工具一直传此参数，此前被忽略）；
+        总数走 COUNT 查询，调用方无需拉全量再数。
+        """
+        conditions = []
         if tenant_id:
-            stmt = stmt.where(User.tenant_id == tenant_id)
+            conditions.append(User.tenant_id == tenant_id)
         if root_tenant_id:
-            stmt = stmt.where(User.root_tenant_id == root_tenant_id)
-        stmt = stmt.order_by(User.created_at.asc(), User.username.asc())
+            conditions.append(User.root_tenant_id == root_tenant_id)
+        if keyword:
+            pattern = f"%{keyword}%"
+            conditions.append(
+                or_(User.username.ilike(pattern), User.display_name.ilike(pattern))
+            )
+        total = (
+            await session.execute(
+                select(func.count()).select_from(User).where(*conditions)
+            )
+        ).scalar_one()
+        stmt = (
+            select(User)
+            .where(*conditions)
+            .order_by(User.created_at.asc(), User.username.asc())
+            .limit(limit)
+            .offset(offset)
+        )
         res = await session.execute(stmt)
-        return list(res.scalars().all())
+        return list(res.scalars().all()), int(total)
 
     def decrypt_user_email(self, user: User) -> str | None:
         if not user.email_enc:

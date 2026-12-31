@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Response, status
 from jsonschema import Draft202012Validator
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
@@ -360,6 +360,7 @@ async def delete_form_definition(
 
 @router.get("/records", response_model=list[FormRecordOut])
 async def list_form_records(
+    response: Response,
     tenant_id: str | None = Query(default=None),
     form_key: str | None = Query(default=None),
     biz_status: str | None = Query(default=None),
@@ -384,6 +385,11 @@ async def list_form_records(
         stmt = stmt.where(FormRecord.form_key == form_key)
     if biz_status:
         stmt = stmt.where(FormRecord.biz_status == biz_status)
+    # 总数走响应头：AI 问数/前端分页无需拉全量再数
+    total = (
+        await session.execute(select(func.count()).select_from(stmt.subquery()))
+    ).scalar_one()
+    response.headers["X-Total-Count"] = str(int(total))
     stmt = stmt.limit(limit).offset(offset)
     rows = list((await session.execute(stmt)).scalars().all())
     return [_rec_to_out(r) for r in rows]

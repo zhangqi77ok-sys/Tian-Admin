@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from tian_auth_sdk.context import TenantContext
 
@@ -234,8 +234,13 @@ def _enrich_user(
 
 @router.get("/users", response_model=list[UserOut])
 async def list_users(
+    response: Response,
     tenant_id: str | None = Query(default=None),
     root_tenant_id: str | None = Query(default=None),
+    keyword: str | None = Query(default=None),
+    # 用户随业务量无限增长：默认有界 500（兼容前端选择器），总数走响应头
+    limit: int = Query(default=500, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     ctx: TenantContext | None = Depends(get_optional_actor_ctx),
     session: AsyncSession = Depends(get_session),
     container: IAMContainer = Depends(get_container),
@@ -246,9 +251,15 @@ async def list_users(
         await ensure_tenant_same_root(
             container, session, ctx, tenant_id, detail="禁止跨集团查看用户"
         )
-    users = await container.org_service.list_users(
-        session, tenant_id=tenant_id, root_tenant_id=scoped_root
+    users, total = await container.org_service.list_users(
+        session,
+        tenant_id=tenant_id,
+        root_tenant_id=scoped_root,
+        keyword=keyword,
+        limit=limit,
+        offset=offset,
     )
+    response.headers["X-Total-Count"] = str(total)
     uids = [u.id for u in users]
     dict_map = await container.dict_service.get_dict_map(session)
     pos_map = await container.position_service.get_positions_for_users(session, uids)

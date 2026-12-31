@@ -34,7 +34,8 @@ _TREND_WORDS = ("趋势", "曲线", "折线", "变化", "走势", "历史", "遥
 _DEVICE_WORDS = ("设备", "终端", "传感器", "网关", "在线", "离线", "台")
 _ALARM_WORDS = ("告警", "报警", "异常", "超限", "故障", "预警")
 _STATS_WORDS = ("统计", "汇总", "总数", "数量", "多少", "占比", "排名", "排行", "分布", "分组", "平均")
-_FORM_WORDS = ("表单", "流程", "工单", "模板", "审批")
+_FORM_WORDS = ("表单", "流程", "工单", "模板", "审批", "单据", "报销")
+_TODO_WORDS = ("待办", "待审批", "待我", "待处理")
 _USER_WORDS = ("用户", "账号", "人员", "成员")
 _RAG_WORDS = ("标准", "规范", "制度", "sop", "手册", "怎么处理", "要求", "规程", "规定")
 
@@ -101,6 +102,7 @@ def analyze_semantic_intent(user_input: str) -> SemanticIntent:
     has_alarm = any(w in low for w in _ALARM_WORDS)
     has_stats = any(w in low for w in _STATS_WORDS)
     has_form = any(w in low for w in _FORM_WORDS)
+    has_todo = any(w in low for w in _TODO_WORDS)
     has_user = any(w in low for w in _USER_WORDS)
     has_rag = any(w in low for w in _RAG_WORDS)
     # 「设备数据」这类口语既暗示设备清单，也暗示需要遥测时序趋势
@@ -140,9 +142,17 @@ def analyze_semantic_intent(user_input: str) -> SemanticIntent:
         tools.append("data.query_dsl")
         hints.append("统计汇总类问题请优先使用 `data.query_dsl`。")
 
-    if has_form:
+    if has_todo:
+        intents.append("我的待办")
+        tools.append("workflows.list_todo")
+        hints.append("查询本人待办请调用 `workflows.list_todo`，不要编造待办数量。")
+
+    if has_form and not has_todo:
         intents.append("表单与流程")
-        tools.append("iam.list_forms")
+        # 工具注册名是 forms.list_records / forms.list_definitions，
+        # 此前误写 iam.list_forms，模型按提示调用必然落空
+        tools.append("forms.list_records")
+        hints.append("查单据明细请调用 `forms.list_records`，查表单模板用 `forms.list_definitions`。")
 
     if has_rag:
         intents.append("知识库问答")
